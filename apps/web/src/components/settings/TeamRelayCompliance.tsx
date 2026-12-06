@@ -10,6 +10,7 @@ import type {
   TeamRelayFoundEvent,
   TeamRelayHold,
   TeamRelayOrgRole,
+  TeamRelayComplianceDirectory,
   TeamRelayPerson,
   TeamRelayRetentionPolicy,
   TeamRelayRetentionScope,
@@ -38,6 +39,7 @@ import {
   personName,
   searchFilters,
   type FilterForm,
+  type NamedPerson,
 } from "./teamRelay.logic";
 import { FailureNote, PeopleChips, PersonPicker, useTeamRelayAdmin } from "./teamRelayCommon";
 import { GoogleSignInButton, googleSignInSupported } from "./TeamRelayGoogleSignIn";
@@ -180,6 +182,7 @@ function HoldsSection({
     messages,
   );
   const admin = useTeamRelayAdmin(environmentId);
+  const directory = useComplianceDirectory(environmentId);
   const [form, setForm] = useState(EMPTY_HOLD_FORM);
   const spec = holdSpec(form);
   const create = async () => {
@@ -206,14 +209,13 @@ function HoldsSection({
           />
           <CustodiansField
             ids={form.custodians}
-            people={people}
+            people={directory.data?.people ?? people}
             onChange={(custodians) => setForm({ ...form, custodians })}
           />
-          <Input
-            aria-label={gt`Channel IDs`}
-            placeholder={gt`Channel IDs (optional)`}
-            value={form.channels}
-            onChange={(e) => setForm({ ...form, channels: e.currentTarget.value })}
+          <ChannelsField
+            ids={form.channels}
+            channels={directory.data?.channels ?? null}
+            onChange={(channels) => setForm({ ...form, channels })}
           />
           <Input
             aria-label={gt`Text query`}
@@ -346,6 +348,66 @@ function HoldRow({
   );
 }
 
+/**
+ * The relay's people and channels for officers. Holds and search share one read, made when the
+ * forms open; the relay audits each read, so it isn't refetched per render.
+ */
+function useComplianceDirectory(environmentId: EnvironmentId) {
+  return useEnvironmentQuery(
+    teamRelayEnvironment.complianceDirectory({ environmentId, input: {} }),
+  );
+}
+
+/** Channels picked from the directory, or typed ids while it's unavailable. */
+function ChannelsField({
+  ids,
+  channels,
+  onChange,
+}: {
+  readonly ids: ReadonlyArray<string>;
+  readonly channels: TeamRelayComplianceDirectory["channels"] | null;
+  readonly onChange: (ids: ReadonlyArray<string>) => void;
+}) {
+  const gt = useGT();
+  const [typed, setTyped] = useState("");
+  const add = (id: string) => onChange(ids.includes(id) ? ids : [...ids, id]);
+  const nameOf = (id: string) => {
+    const channel = channels?.find((candidate) => candidate.id === id);
+    return channel ? `#${channel.name}${channel.archivedAt ? ` ${gt`(archived)`}` : ""}` : id;
+  };
+  return (
+    <div className="grid gap-1.5">
+      {channels ? (
+        <PersonPicker
+          label={gt`Add channel`}
+          people={channels
+            .filter((channel) => !ids.includes(channel.id))
+            .map((channel) => ({ id: channel.id, displayName: nameOf(channel.id) }))}
+          onPick={add}
+        />
+      ) : (
+        <Input
+          aria-label={gt`Channel ID`}
+          placeholder={gt`Channel ID, then Enter`}
+          value={typed}
+          onChange={(e) => setTyped(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && typed.trim() !== "") {
+              add(typed.trim());
+              setTyped("");
+            }
+          }}
+        />
+      )}
+      <PeopleChips
+        ids={ids}
+        people={ids.map((id) => ({ id, displayName: nameOf(id) }))}
+        onRemove={(id) => onChange(ids.filter((existing) => existing !== id))}
+      />
+    </div>
+  );
+}
+
 /** Custodians: picked from people when the caller can list them, else typed or pasted ids. */
 function CustodiansField({
   ids,
@@ -353,7 +415,7 @@ function CustodiansField({
   onChange,
 }: {
   readonly ids: ReadonlyArray<string>;
-  readonly people: ReadonlyArray<TeamRelayPerson> | null;
+  readonly people: ReadonlyArray<NamedPerson> | null;
   readonly onChange: (ids: ReadonlyArray<string>) => void;
 }) {
   const gt = useGT();
@@ -427,6 +489,7 @@ function SearchSection({
 }) {
   const gt = useGT();
   const compliance = useComplianceCall(environmentId);
+  const directory = useComplianceDirectory(environmentId);
   const [form, setForm] = useState<FilterForm>(EMPTY_FILTER_FORM);
   const [caseId, setCaseId] = useState("");
   const [events, setEvents] = useState<ReadonlyArray<TeamRelayFoundEvent> | null>(null);
@@ -455,14 +518,13 @@ function SearchSection({
         <div className="grid gap-2 px-4 pb-3 sm:grid-cols-2">
           <CustodiansField
             ids={form.custodians}
-            people={people}
+            people={directory.data?.people ?? people}
             onChange={(custodians) => setForm({ ...form, custodians })}
           />
-          <Input
-            aria-label={gt`Channel IDs`}
-            placeholder={gt`Channel IDs (optional)`}
-            value={form.channels}
-            onChange={(e) => setForm({ ...form, channels: e.currentTarget.value })}
+          <ChannelsField
+            ids={form.channels}
+            channels={directory.data?.channels ?? null}
+            onChange={(channels) => setForm({ ...form, channels })}
           />
           <Input
             aria-label={gt`Event kinds`}

@@ -8,7 +8,7 @@ describe("searchFilters", () => {
     expect(
       searchFilters({
         custodians: ["p1"],
-        channels: "c1, c2\nc1",
+        channels: ["c1", "c2"],
         from: "2026-12-01",
         to: "2026-12-02",
         kinds: "9 1",

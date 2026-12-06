@@ -1,0 +1,23 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
+
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { registerThreadOverlay } from "../chat/threadOverlayRetention";
+
+/** Which thread has the Team Relay share dialog open; rendered once at the root. */
+export const teamRelayShareDialogThreadAtom = Atom.make<ScopedThreadRef | null>(null).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("team-relay:share-dialog-thread"),
+);
+
+registerThreadOverlay((threadKey) => {
+  const current = appAtomRegistry.get(teamRelayShareDialogThreadAtom);
+  if (current !== null && scopedThreadKey(current) !== threadKey) {
+    appAtomRegistry.set(teamRelayShareDialogThreadAtom, null);
+  }
+});
+
+export function openTeamRelayShareDialog(threadRef: ScopedThreadRef): void {
+  appAtomRegistry.set(teamRelayShareDialogThreadAtom, threadRef);
+}

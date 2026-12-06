@@ -5,7 +5,7 @@ import type {
   EnvironmentId,
   TeamRelayAdminAction,
   TeamRelayOrgRole,
-  TeamRelayPerson,
+  TeamRelayThreadShareLevel,
 } from "@t3tools/contracts";
 import { useGT, msg } from "gt-react";
 import { XIcon } from "lucide-react";
@@ -15,7 +15,7 @@ import { teamRelayEnvironment } from "../../state/teamRelay";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { personName } from "./teamRelay.logic";
+import { personName, type NamedPerson } from "./teamRelay.logic";
 
 export const ROLES: ReadonlyArray<TeamRelayOrgRole> = [
   "super_admin",
@@ -32,6 +32,22 @@ export const ROLE_LABELS = {
   multi_channel_guest: msg("Multi-Channel Guest"),
   single_channel_guest: msg("Single-Channel Guest"),
 } as const satisfies Record<TeamRelayOrgRole, string>;
+
+export const SHARE_LEVELS: ReadonlyArray<TeamRelayThreadShareLevel> = [
+  "view",
+  "comment",
+  "suggest",
+  "prompt",
+  "full",
+];
+
+export const SHARE_LEVEL_LABELS = {
+  view: msg({ context: "thread sharing level" })`View`,
+  comment: msg({ context: "thread sharing level" })`Comment`,
+  suggest: msg({ context: "thread sharing level" })`Suggest`,
+  prompt: msg({ context: "thread sharing level" })`Prompt`,
+  full: msg({ context: "thread sharing level" })`Full`,
+} as const satisfies Record<TeamRelayThreadShareLevel, unknown>;
 
 /**
  * One relay admin action at a time for a section, with the relay's reason when it refuses.
@@ -71,7 +87,7 @@ export function PersonPicker({
   disabled,
   onPick,
 }: {
-  readonly people: ReadonlyArray<TeamRelayPerson>;
+  readonly people: ReadonlyArray<NamedPerson>;
   readonly label: string;
   readonly disabled?: boolean;
   readonly onPick: (personId: string) => void;
@@ -109,7 +125,7 @@ export function PeopleChips({
   onRemove,
 }: {
   readonly ids: ReadonlyArray<string>;
-  readonly people: ReadonlyArray<TeamRelayPerson> | null;
+  readonly people: ReadonlyArray<NamedPerson> | null;
   readonly disabled?: boolean;
   readonly onRemove: (personId: string) => void;
 }) {

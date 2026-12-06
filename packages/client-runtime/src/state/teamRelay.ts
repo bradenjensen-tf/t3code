@@ -1,12 +1,21 @@
-import { TeamRelayError, WS_METHODS, type EnvironmentId } from "@t3tools/contracts";
+import {
+  TeamRelayError,
+  WS_METHODS,
+  type EnvironmentId,
+  type TeamRelayChatEvent,
+  type TeamRelayChatMessage,
+  type TeamRelayThreadActivityEntry,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { Atom, AtomRegistry } from "effect/reactivity";
 
 import {
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
+  createEnvironmentRpcSubscriptionAtomFamily,
 } from "./runtime.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as Persistence from "../platform/persistence.ts";
@@ -47,11 +56,19 @@ export function createTeamRelayEnvironmentAtoms<R, E>(
     mode: "serial" as const,
     key: ({ environmentId }: { readonly environmentId: string }) => environmentId,
   };
+  const chat = createTeamRelayChatAtoms(runtime, commandScheduler);
   return {
     status,
     people,
     org,
     holds,
+    ...chat,
+    /** Who and which channels an officer can pick; the relay audits each read, so read on open. */
+    complianceDirectory: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:team-relay:compliance-directory",
+      tag: WS_METHODS.teamRelayComplianceDirectory,
+      staleTimeMs: 5 * 60_000,
+    }),
     /** Hold history, search and export; the relay audits each, so they run on demand. */
     compliance: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:team-relay:compliance",
@@ -72,6 +89,111 @@ export function createTeamRelayEnvironmentAtoms<R, E>(
       scheduler: commandScheduler,
       concurrency: serialPerEnvironment,
       onSettled: ({ environmentId }, registry) => refreshAll(environmentId, registry),
+    }),
+  };
+}
+
+/** What arrived live for the conversation on screen, on top of its history pages. */
+export interface TeamRelayLiveState {
+  /** Newest version of each message posted or edited since the subscription opened. */
+  readonly messages: ReadonlyArray<TeamRelayChatMessage>;
+  readonly deleted: ReadonlySet<string>;
+  readonly activity: ReadonlyArray<TeamRelayThreadActivityEntry>;
+  /** Conversation key → newest activity time, for conversations not on screen. */
+  readonly pings: Readonly<Record<string, number>>;
+}
+
+const EMPTY_LIVE: TeamRelayLiveState = {
+  messages: [],
+  deleted: new Set(),
+  activity: [],
+  pings: {},
+};
+const LIVE_LIMIT = 500;
+
+function applyTeamRelayChatEvent(
+  state: TeamRelayLiveState,
+  event: TeamRelayChatEvent,
+): TeamRelayLiveState {
+  switch (event._tag) {
+    case "message": {
+      const rest = state.messages.filter((m) => m.id !== event.message.id);
+      return { ...state, messages: [...rest, event.message].slice(-LIVE_LIMIT) };
+    }
+    case "activity":
+      return { ...state, activity: [...state.activity, event.entry].slice(-LIVE_LIMIT) };
+    case "deleted":
+      return { ...state, deleted: new Set([...state.deleted, ...event.ids]) };
+    case "ping":
+      return { ...state, pings: { ...state.pings, [event.key]: event.at } };
+    case "overviewChanged":
+      return state;
+  }
+}
+
+function createTeamRelayChatAtoms<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | Persistence.EnvironmentCacheStore | R, E>,
+  commandScheduler: ReturnType<typeof createAtomCommandScheduler>,
+) {
+  const overviewChanges = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:team-relay:chat-overview-changes",
+    tag: WS_METHODS.teamRelayChatSubscribe,
+    transform: (stream) => stream.pipe(Stream.filter((event) => event._tag === "overviewChanged")),
+  });
+  const chatOverview = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:team-relay:chat-overview",
+    tag: WS_METHODS.teamRelayChatOverview,
+    refreshTrigger: ({ environmentId }) =>
+      overviewChanges({ environmentId, input: { conversation: null } }),
+  });
+  const refreshOverview = (environmentId: EnvironmentId, registry: AtomRegistry.AtomRegistry) =>
+    Effect.sync(() => registry.refresh(chatOverview({ environmentId, input: {} })));
+  const threadSharing = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:team-relay:thread-sharing",
+    tag: WS_METHODS.teamRelayThreadSharing,
+  });
+  return {
+    chatOverview,
+    /** One page of a conversation; `before` pages back from the oldest message shown. */
+    chatHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:team-relay:chat-history",
+      tag: WS_METHODS.teamRelayChatHistory,
+      staleTimeMs: 60_000,
+    }),
+    /** An older page, fetched from a handler so the conversation can prepend it. */
+    chatHistoryPage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:team-relay:chat-history-page",
+      tag: WS_METHODS.teamRelayChatHistory,
+      scheduler: commandScheduler,
+    }),
+    chatLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:team-relay:chat-live",
+      tag: WS_METHODS.teamRelayChatSubscribe,
+      transform: (stream) => stream.pipe(Stream.scan(() => EMPTY_LIVE, applyTeamRelayChatEvent)),
+    }),
+    chatAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:team-relay:chat-action",
+      tag: WS_METHODS.teamRelayChatAction,
+      scheduler: commandScheduler,
+      onSuccess: ({ environmentId, input }, registry) =>
+        ["createChannel", "join", "leave", "startDm", "sendConfidential"].includes(input._tag ?? "")
+          ? refreshOverview(environmentId, registry)
+          : Effect.void,
+    }),
+    threadSharing,
+    threadShareAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:team-relay:thread-share-action",
+      tag: WS_METHODS.teamRelayThreadShareAction,
+      scheduler: commandScheduler,
+      concurrency: {
+        mode: "serial" as const,
+        key: ({ environmentId }: { readonly environmentId: string }) => environmentId,
+      },
+      onSettled: ({ environmentId, input }, registry) =>
+        Effect.sync(() => {
+          registry.refresh(threadSharing({ environmentId, input: { threadId: input.threadId } }));
+          registry.refresh(chatOverview({ environmentId, input: {} }));
+        }),
     }),
   };
 }

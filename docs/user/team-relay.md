@@ -1,6 +1,6 @@
 # Team Relay
 
-Connect a T3 Code server to your organization's self-hosted Team Relay and manage who belongs to it. Team Relay is a Labs feature.
+Connect a T3 Code server to your organization's self-hosted Team Relay to chat with your team, share threads with them, and manage who belongs to it. Team Relay is a Labs feature.
 
 ## Connect a server
 
@@ -13,6 +13,30 @@ Connect a T3 Code server to your organization's self-hosted Team Relay and manag
 Once the key is bound, the status shows who you are signed in as and your role. The key stays on the server; clients never see the private half. **Replace key** makes a new one, which an Admin has to bind again.
 
 Turning the Labs switch off stops all Team Relay calls from that server. The key is kept, so turning it back on reconnects without another bind.
+
+## Chat
+
+Once the server is connected, **Team Relay** appears in the sidebar and in the command palette (**Open Team Relay**). You can also bind a key to it under **Settings → Keybindings**.
+
+- **Channels**: create one, join a public channel, or leave. You can edit and delete your own messages.
+- **Direct messages**: pick someone under **Message someone**. Standard DMs are readable by your organization, so retention and legal holds cover them. The conversation says so.
+- **Confidential messages** are end-to-end encrypted, so only you and the other person can read them. The option appears only when an Admin has given you confidential mode. Files can't be attached to them.
+- **Files** up to 8 MB can be attached in channels and standard DMs. They're stored on the relay.
+
+The relay decides what you may do. Guests, for example, can only message the people their org allows. When the relay refuses something, the conversation shows its reason.
+
+## Share a thread
+
+Choose **Share on Team Relay** from a thread's menu or the command palette. Share with a person, a user group or a channel at one of four levels:
+
+- **View**: read the thread as it runs.
+- **Comment**: also post in the shared thread.
+- **Prompt**: also send prompts to the agent and stop a run.
+- **Full**: also answer approvals. They act as you in that thread, so give it sparingly.
+
+Your org caps the level each role can receive. Change a level or **Revoke** a share from the same dialog at any time. People you share with find the thread under **Shared threads** in Team Relay. Your server checks each person's level on every action it receives, so a refused action is reported back in the thread.
+
+Shared threads are stored on the relay, so your org's retention and legal holds cover them. The relay lists people and groups only for Admins. Everyone else needs the ID from an Admin.
 
 ## Manage people
 
@@ -36,18 +60,20 @@ Admins see the org settings; only Super Admins can change them. Admins also mana
 
 Super Admins also choose **Compliance Officers**. Being an Admin doesn't make someone a Compliance Officer.
 
+**Full-access thread shares** lists every thread someone shared at Full, with its owner and who shared it.
+
 ## Compliance
 
 Compliance Officers see a **Compliance** section. Every call made there is recorded in the relay's audit log.
 
-1. **Start a compliance session** by signing in with Google again. A session lasts an hour, or until you choose **End session**. Replacing the server's key ends it.
-2. **Legal holds**: place a hold for a case, with custodians, channels, a text query and dates. A hold is never edited. Each change, including **Release**, adds a version you can see under **History**. Held messages can't be deleted, even by retention.
+1. **Start a compliance session** by signing in with Google again. A session lasts an hour, or until you choose **End session**.
+2. **Legal holds**: place a hold for a case, with custodians, channels, a text query and dates. Pick custodians and channels from the relay's directory, which includes deactivated people and archived channels. A hold is never edited. Each change, including **Release**, adds a version you can see under **History**. Held messages can't be deleted, even by retention.
 3. **Search and export**: filter by custodians, channels, dates, event kinds and text. Results include deleted and edited versions, up to 500. **Export** builds a signed bundle for a case. Keep its manifest hash, so the files can be checked offline later with the relay's `verify-export` command. Exports are off on a relay until your organization turns them on. Large cases are exported with the relay's own command instead.
 
 **Retention** shows how long messages are kept. By default everything is kept forever. Super Admins can set a policy for the org, a kind of channel or one channel, and the most specific one wins.
 
 ## Where it works
 
-Team Relay settings are on web and desktop. The mobile app doesn't show them yet.
+Team Relay chat, sharing and settings are on web and desktop. The mobile app doesn't support Team Relay.
 
 Google sign-in, both binding the key and starting a compliance session, runs in a browser. In the desktop app, open the same server in T3 Code on the web (see [Remote access](./remote-access.md)) and sign in there. The key and the session belong to the server, so they apply to the desktop app as well.

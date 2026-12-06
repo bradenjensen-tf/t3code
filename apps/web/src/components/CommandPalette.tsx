@@ -86,6 +86,7 @@ import {
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
+  MessagesSquareIcon,
   WorkflowIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
@@ -280,6 +281,11 @@ import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
+import {
+  canShareOnTeamRelayAtom,
+  useTeamRelayChatEnvironmentId,
+} from "./teamRelay/teamRelayAvailability";
+import { openTeamRelayShareDialog } from "./teamRelay/teamRelayShareDialogState";
 import { openUseInAnotherApp } from "./mcp/UseInAnotherAppDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -558,6 +564,10 @@ function OpenCommandPaletteDialog(props: {
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
   );
+  const canShareActiveThreadOnTeamRelay = useAtomValue(
+    canShareOnTeamRelayAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
+  );
+  const teamRelayReachable = useTeamRelayChatEnvironmentId() !== null;
   const activeThreadReferenceCopyTarget =
     referenceThreadRef === null || (pathname === "/pull-requests" && !openPanelPullRequestUrl)
       ? null
@@ -1672,6 +1682,20 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (activeThread !== null && canShareActiveThreadOnTeamRelay) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:share-thread-on-team-relay",
+      searchTerms: ["share", "team", "relay", "colleague", "collaborate", "teammate"],
+      title: gt`Share on Team Relay`,
+      icon: <MessagesSquareIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openTeamRelayShareDialog(threadRef);
+      },
+    });
+  }
+
   if (activeThread !== null) {
     const thread = activeThread;
     actionItems.push({
@@ -1884,6 +1908,20 @@ function OpenCommandPaletteDialog(props: {
       icon: <WorkflowIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         await navigate({ to: "/workflows" });
+      },
+    });
+  }
+
+  if (teamRelayReachable) {
+    actionItems.push({
+      kind: "action",
+      value: "action:team-relay",
+      searchTerms: ["team", "relay", "chat", "channels", "messages", "dm", "shared threads"],
+      title: gt`Open Team Relay`,
+      icon: <MessagesSquareIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "teamRelay.open",
+      run: async () => {
+        await navigate({ to: "/team-relay" });
       },
     });
   }

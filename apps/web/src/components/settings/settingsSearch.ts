@@ -1598,6 +1598,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     teamRelayOnly: true,
   },
   {
+    id: "team-relay-full-access",
+    title: msg("Team Relay full-access thread shares"),
+    to: "/settings/team-relay",
+    searchTerms: [msg("shared threads full access share owner approvals audit")],
+    teamRelayOnly: true,
+  },
+  {
     id: "team-relay-compliance",
     title: msg("Team Relay compliance"),
     to: "/settings/team-relay",

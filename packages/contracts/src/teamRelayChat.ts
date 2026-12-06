@@ -154,6 +154,31 @@ export const TeamRelayThreadAction = Schema.Literals([
 ]);
 export type TeamRelayThreadAction = typeof TeamRelayThreadAction.Type;
 
+const SHARE_LEVEL_ORDER: ReadonlyArray<TeamRelayThreadShareLevel> = [
+  "view",
+  "comment",
+  "suggest",
+  "prompt",
+  "full",
+];
+const ACTION_MIN_LEVEL: Record<TeamRelayThreadAction, TeamRelayThreadShareLevel> = {
+  view: "view",
+  view_diffs: "view",
+  comment: "comment",
+  send_prompt: "prompt",
+  interrupt: "prompt",
+  answer_approval: "full",
+  change_settings: "full",
+  manage_sharing: "full",
+};
+export const teamRelayShareLevelRank = (level: TeamRelayThreadShareLevel) =>
+  SHARE_LEVEL_ORDER.indexOf(level);
+/** Whether a share at `level` may take `action` directly; the host checks again on receipt. */
+export const teamRelayThreadActionAllowed = (
+  level: TeamRelayThreadShareLevel,
+  action: TeamRelayThreadAction,
+) => teamRelayShareLevelRank(level) >= teamRelayShareLevelRank(ACTION_MIN_LEVEL[action]);
+
 /** Largest file this server uploads for a client in one call. */
 export const TEAM_RELAY_MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 

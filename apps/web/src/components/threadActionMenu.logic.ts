@@ -24,6 +24,7 @@ export type ThreadActionMenuId =
   | "regenerate-title"
   | "mark-unread"
   | "share-guest"
+  | "share-team-relay"
   | "move-workspace"
   | "continue-elsewhere"
   | "copy"
@@ -127,6 +128,8 @@ export interface ThreadActionMenuState {
   readonly snoozePresets: ReadonlyArray<SnoozePreset>;
   /** Guest links need their own grant, so the caller checks it instead of `canOperate`. */
   readonly canShareWithGuest?: boolean;
+  /** Team Relay is on for the thread's server and this client may change its sharing. */
+  readonly canShareOnTeamRelay?: boolean;
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
   readonly canMoveWorkspace?: boolean;
@@ -142,6 +145,7 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "project-settings",
     "mark-unread",
     "share-guest",
+    "share-team-relay",
     "copy",
     "copy-path",
     "copy-branch",
@@ -253,6 +257,15 @@ export function buildThreadActionMenuItems(
       : []),
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest")), icon: "user-plus" }]
+      : []),
+    ...(state.canShareOnTeamRelay
+      ? [
+          {
+            id: "share-team-relay" as const,
+            label: resolve(msg("Share on Team Relay")),
+            icon: "message-square",
+          },
+        ]
       : []),
     ...(state.canMoveWorkspace
       ? [

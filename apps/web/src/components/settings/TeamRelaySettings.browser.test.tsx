@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   TeamRelayError,
+  type TeamRelayComplianceDirectory,
   type TeamRelayHold,
   type TeamRelayOrg,
   type TeamRelayPerson,
@@ -25,6 +26,7 @@ const state = vi.hoisted(() => ({
   people: [] as TeamRelayPerson[],
   org: null as TeamRelayOrg | null,
   holds: [] as TeamRelayHold[],
+  directory: null as TeamRelayComplianceDirectory | null,
   run: vi.fn(
     async (_value: unknown): Promise<{ _tag: string; value?: unknown; cause?: unknown }> => ({
       _tag: "Success",
@@ -40,13 +42,14 @@ vi.mock("../../state/teamRelay", () => ({
     people: () => "people",
     org: () => "org",
     holds: () => "holds",
+    complianceDirectory: () => "directory",
     rotateKey: { permissionAtom: () => Atom.make(true) },
     admin: { permissionAtom: () => Atom.make(true) },
     compliance: { permissionAtom: () => Atom.make(true) },
   },
 }));
 vi.mock("../../state/query", () => ({
-  useEnvironmentQuery: (atom: "status" | "people" | "org" | "holds") => ({
+  useEnvironmentQuery: (atom: "status" | "people" | "org" | "holds" | "directory") => ({
     data: state[atom],
     isPending: false,
     error: null,
@@ -143,6 +146,16 @@ const ORG: TeamRelayOrg = {
     },
   ],
   retention: [],
+  fullAccessShares: [
+    {
+      thread: "t3-abc",
+      ownerId: "p-bob",
+      subjectType: "person",
+      subjectId: "p-ann",
+      grantedBy: "p-bob",
+      grantedAt: "2026-12-04T00:00:00Z",
+    },
+  ],
 };
 
 const HOLD: TeamRelayHold = {
@@ -168,6 +181,7 @@ const setup = (status: TeamRelayStatus, extra: Partial<typeof state> = {}) => {
     people: [],
     org: null,
     holds: [],
+    directory: null,
     ...extra,
   });
   state.run.mockReset();
@@ -324,6 +338,63 @@ describe("TeamRelaySettingsPanel", () => {
     await userEvent.fill(page.getByRole("textbox", { name: "Export case ID" }), "C-7");
     await userEvent.click(page.getByRole("button", { name: "Export" }));
     await expect.element(page.getByText("Export refused")).toBeVisible();
+  });
+
+  it("lets an officer pick custodians and channels from the directory instead of typing IDs", async () => {
+    setup(
+      {
+        ...connectedAs("member"),
+        permissions: { confidentialMode: false, complianceOfficer: true, invites: "none" },
+        complianceSession: { expiresAt: "2026-12-05T23:00:00Z" },
+      },
+      {
+        directory: {
+          people: [
+            {
+              id: "p-ann",
+              email: "ann@x.test",
+              displayName: "Ann",
+              orgRole: "member",
+              status: "active",
+            },
+          ],
+          channels: [
+            { id: "c-gen", groupId: "general", name: "general", kind: "public", archivedAt: null },
+          ],
+        },
+      },
+    );
+    await using _ = await render(<TeamRelaySettingsPanel />);
+    expect(page.getByRole("textbox", { name: "Channel ID" }).elements()).toHaveLength(0);
+    await userEvent.click(page.getByRole("combobox", { name: "Add custodian" }).first());
+    await userEvent.click(page.getByRole("option", { name: "Ann" }));
+    await userEvent.click(page.getByRole("combobox", { name: "Add channel" }).first());
+    await userEvent.click(page.getByRole("option", { name: "#general" }));
+    await userEvent.fill(page.getByRole("textbox", { name: "Case ID" }), "C-9");
+    await userEvent.click(page.getByRole("button", { name: "Place hold" }));
+    expect(state.run).toHaveBeenLastCalledWith({
+      environmentId,
+      input: {
+        _tag: "createHold",
+        hold: { caseId: "C-9", custodians: ["p-ann"], channels: ["c-gen"] },
+      },
+    });
+  });
+
+  it("lists full-access thread shares for an Admin", async () => {
+    setup(connectedAs("admin"), {
+      people: [
+        person("me", "admin", "Me"),
+        person("p-bob", "member", "Bob"),
+        person("p-ann", "member", "Ann"),
+      ],
+      org: ORG,
+    });
+    await using _ = await render(<TeamRelaySettingsPanel />);
+    await expect.element(page.getByText("Full-access thread shares")).toBeVisible();
+    await expect
+      .element(page.getByText("Bob's thread · shared by Bob", { exact: false }))
+      .toBeVisible();
   });
 
   it("lets an Admin manage Members but not other Admins or themselves", async () => {

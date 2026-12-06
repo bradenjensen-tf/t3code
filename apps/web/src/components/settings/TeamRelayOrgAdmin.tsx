@@ -8,7 +8,7 @@ import type {
   TeamRelayPerson,
   TeamRelayThreadShareLevel,
 } from "@t3tools/contracts";
-import { T, useGT, useMessages, msg } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { Badge } from "../ui/badge";
@@ -24,24 +24,10 @@ import {
   PersonPicker,
   ROLE_LABELS,
   ROLES,
+  SHARE_LEVEL_LABELS,
+  SHARE_LEVELS,
   useTeamRelayAdmin,
 } from "./teamRelayCommon";
-
-const SHARE_LEVELS: ReadonlyArray<TeamRelayThreadShareLevel> = [
-  "view",
-  "comment",
-  "suggest",
-  "prompt",
-  "full",
-];
-
-const SHARE_LEVEL_LABELS = {
-  view: msg({ context: "thread sharing level" })`View`,
-  comment: msg({ context: "thread sharing level" })`Comment`,
-  suggest: msg({ context: "thread sharing level" })`Suggest`,
-  prompt: msg({ context: "thread sharing level" })`Prompt`,
-  full: msg({ context: "thread sharing level" })`Full`,
-} as const satisfies Record<TeamRelayThreadShareLevel, unknown>;
 
 /**
  * Org admin for relay Admins and Super Admins: org settings, invite requests, groups,
@@ -65,6 +51,7 @@ export function TeamRelayOrgAdminSections({
       <InviteRequestsSection org={org} people={people} environmentId={environmentId} />
       <GroupsSection org={org} people={people} environmentId={environmentId} />
       <ConfidentialSection org={org} people={people} environmentId={environmentId} />
+      <FullAccessSharesSection org={org} people={people} />
       {myRole === "super_admin" ? (
         <ComplianceOfficersSection org={org} people={people} environmentId={environmentId} />
       ) : null}
@@ -324,6 +311,44 @@ function GroupsSection({
         </SettingsRow>
       ))}
       <FailureNote failure={admin.failure} />
+    </SettingsSection>
+  );
+}
+
+/** Shared threads anyone holds at Full: they can answer approvals as the owner. Read only. */
+function FullAccessSharesSection({
+  org,
+  people,
+}: {
+  readonly org: TeamRelayOrg;
+  readonly people: ReadonlyArray<TeamRelayPerson> | null;
+}) {
+  const gt = useGT();
+  const groupName = (id: string) => org.groups.find((group) => group.id === id)?.name ?? id;
+  return (
+    <SettingsSection id="team-relay-full-access" title={gt`Full-access thread shares`}>
+      {org.fullAccessShares.length === 0 ? (
+        <SettingsRow title={gt`No thread is shared at Full`} />
+      ) : (
+        org.fullAccessShares.map((share) => {
+          const subject =
+            share.subjectType === "group"
+              ? groupName(share.subjectId)
+              : share.subjectType === "person"
+                ? personName(people, share.subjectId)
+                : share.subjectId;
+          const owner = personName(people, share.ownerId);
+          const by = personName(people, share.grantedBy);
+          const at = new Date(share.grantedAt).toLocaleDateString();
+          return (
+            <SettingsRow
+              key={`${share.thread}:${share.subjectType}:${share.subjectId}`}
+              title={subject}
+              description={gt`${{ owner }}'s thread · shared by ${{ by }} on ${{ at }}`}
+            />
+          );
+        })
+      )}
     </SettingsSection>
   );
 }

@@ -30,7 +30,7 @@ function dayBound(day: string, edge: "start" | "end"): string | undefined {
 
 export interface FilterForm {
   readonly custodians: ReadonlyArray<string>;
-  readonly channels: string;
+  readonly channels: ReadonlyArray<string>;
   readonly from: string;
   readonly to: string;
   readonly kinds: string;
@@ -39,7 +39,7 @@ export interface FilterForm {
 
 export const EMPTY_FILTER_FORM: FilterForm = {
   custodians: [],
-  channels: "",
+  channels: [],
   from: "",
   to: "",
   kinds: "",
@@ -50,7 +50,7 @@ export const EMPTY_FILTER_FORM: FilterForm = {
 export function searchFilters(form: FilterForm): TeamRelaySearchFilters | null {
   const kinds = parseKinds(form.kinds);
   if (kinds === null) return null;
-  const channels = parseIdList(form.channels);
+  const channels = form.channels;
   const from = dayBound(form.from, "start");
   const to = dayBound(form.to, "end");
   const text = form.text.trim();
@@ -68,7 +68,7 @@ export interface HoldForm {
   readonly caseId: string;
   readonly name: string;
   readonly custodians: ReadonlyArray<string>;
-  readonly channels: string;
+  readonly channels: ReadonlyArray<string>;
   readonly query: string;
   readonly from: string;
   readonly to: string;
@@ -78,7 +78,7 @@ export const EMPTY_HOLD_FORM: HoldForm = {
   caseId: "",
   name: "",
   custodians: [],
-  channels: "",
+  channels: [],
   query: "",
   from: "",
   to: "",
@@ -89,7 +89,7 @@ export function holdSpec(form: HoldForm): TeamRelayHoldSpec | null {
   const caseId = form.caseId.trim();
   if (caseId === "") return null;
   const name = form.name.trim();
-  const channels = parseIdList(form.channels);
+  const channels = form.channels;
   const query = form.query.trim();
   const from = dayBound(form.from, "start");
   const to = dayBound(form.to, "end");
@@ -104,8 +104,11 @@ export function holdSpec(form: HoldForm): TeamRelayHoldSpec | null {
   };
 }
 
+/** Who a picker or chip names: a relay person, or a compliance directory entry. */
+export type NamedPerson = Pick<TeamRelayPerson, "id" | "displayName">;
+
 /** A person's name for an id the relay gave us; the id itself when we can't see the person. */
-export function personName(people: ReadonlyArray<TeamRelayPerson> | null, id: string): string {
+export function personName(people: ReadonlyArray<NamedPerson> | null, id: string): string {
   return people?.find((person) => person.id === id)?.displayName ?? id;
 }
 
