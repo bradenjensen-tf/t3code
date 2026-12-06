@@ -7,16 +7,18 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { schnorr } from "@noble/curves/secp256k1";
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import {
+  TeamRelayComplianceDirectory,
   TeamRelayError,
   TeamRelayExport,
+  TeamRelayFullAccessShare,
   TeamRelayFoundEvent,
   TeamRelayGrants,
   TeamRelayGroup,
@@ -29,9 +31,7 @@ import {
   type TeamRelayAdminAction,
   type TeamRelayComplianceAction,
   type TeamRelayComplianceResult,
-  type TeamRelayIdentity as Identity,
   type TeamRelayOrg,
-  type TeamRelayPermissions,
   type TeamRelayStatus,
 } from "@t3tools/contracts";
 
@@ -45,9 +45,36 @@ const GOOGLE_SIGN_IN_PATH = "/auth/google";
 const encoder = new TextEncoder();
 const isTeamRelayError = Schema.is(TeamRelayError);
 
+/** Signs Team Relay calls; only Team Relay services on this server hold one. */
+export interface TeamRelayCredentials {
+  readonly url: string;
+  readonly secretKey: Uint8Array;
+  readonly pubkey: string;
+}
+
 export class TeamRelay extends Context.Service<
   TeamRelay,
   {
+    readonly complianceDirectory: Effect.Effect<TeamRelayComplianceDirectory, TeamRelayError>;
+    /** The relay URL and this server's person key; refuses while off or unset. */
+    readonly credentials: Effect.Effect<TeamRelayCredentials, TeamRelayError>;
+    /** One NIP-86 call signed with `secretKey` (this server's person key unless given). */
+    readonly call: (
+      method: string,
+      params: ReadonlyArray<unknown>,
+      secretKey?: Uint8Array,
+    ) => Effect.Effect<unknown, TeamRelayError>;
+    readonly myPermissions: Effect.Effect<RelayPermissions, TeamRelayError>;
+    /** The relay's own pubkey from its NIP-11 document; hosts pin it to check grants. */
+    readonly relayPubkey: Effect.Effect<string, TeamRelayError>;
+    readonly blossomUpload: (input: {
+      readonly groupId: string;
+      readonly bytes: Uint8Array;
+      readonly mime: string;
+    }) => Effect.Effect<{ readonly sha256: string; readonly size: number }, TeamRelayError>;
+    readonly blossomDownload: (
+      sha256: string,
+    ) => Effect.Effect<{ readonly mime: string; readonly bytes: Uint8Array }, TeamRelayError>;
     readonly status: Effect.Effect<TeamRelayStatus, TeamRelayError>;
     readonly people: Effect.Effect<typeof TeamRelayPeople.Type, TeamRelayError>;
     readonly admin: (action: TeamRelayAdminAction) => Effect.Effect<void, TeamRelayError>;
@@ -218,10 +245,22 @@ const RelayReply = Schema.Struct({
 const decodeRelayReply = Schema.decodeUnknownEffect(RelayReply);
 const decodeIdentity = Schema.decodeUnknownEffect(TeamRelayIdentity);
 const decodePeople = Schema.decodeUnknownEffect(TeamRelayPeople);
-const decodePermissions = Schema.decodeUnknownEffect(
-  Schema.Struct({ confidentialMode: Schema.Boolean, complianceOfficer: Schema.Boolean }),
+const InviteDecision = Schema.Literals(["allow", "request", "deny"]);
+const RelayPermissions = Schema.Struct({
+  confidentialMode: Schema.Boolean,
+  complianceOfficer: Schema.Boolean,
+  complianceSession: Schema.NullOr(Schema.Struct({ expiresAt: Schema.String })),
+  invite: Schema.Struct({ member: InviteDecision, guest: InviteDecision }),
+});
+type RelayPermissions = typeof RelayPermissions.Type;
+const decodePermissions = Schema.decodeUnknownEffect(RelayPermissions);
+const decodeDirectory = Schema.decodeUnknownEffect(TeamRelayComplianceDirectory);
+const decodeFullAccess = Schema.decodeUnknownEffect(Schema.Array(TeamRelayFullAccessShare));
+const decodeRelayInfo = Schema.decodeUnknownEffect(Schema.Struct({ pubkey: Schema.String }));
+const decodeUpload = Schema.decodeUnknownEffect(
+  Schema.Struct({ sha256: Schema.String, size: Schema.Number }),
 );
-const decodeSession = Schema.decodeUnknownEffect(Schema.Struct({ expiresAt: Schema.String }));
+const BLOSSOM_AUTH_SECONDS = 5 * 60;
 const decodeOrgSettings = Schema.decodeUnknownEffect(TeamRelayOrgSettings);
 const decodeGroups = Schema.decodeUnknownEffect(Schema.Array(TeamRelayGroup));
 const decodeGrants = Schema.decodeUnknownEffect(TeamRelayGrants);
@@ -235,8 +274,8 @@ const make = Effect.gen(function* () {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const settings = yield* ServerSettingsService;
   const http = yield* HttpClient.HttpClient;
-  /** The compliance session this key opened. The relay keeps no "current session" call. */
-  const session = yield* Ref.make<{ readonly expiresAt: string } | null>(null);
+  /** NIP-11 pubkeys by relay URL; a relay's key doesn't change while it runs. */
+  const relayPubkeys = new Map<string, string>();
 
   const failed = (detail: string) => (cause: unknown) =>
     new TeamRelayError({
@@ -309,8 +348,9 @@ const make = Effect.gen(function* () {
     url: string,
     method: string,
     params: ReadonlyArray<unknown>,
+    signingKey?: Uint8Array,
   ) {
-    const key = yield* secretKey;
+    const key = signingKey ?? (yield* secretKey);
     const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
     const { body, authorization } = signedCall(key, url, method, params, now);
     return yield* post(adminEndpoint(url), authorization, body, ADMIN_CONTENT_TYPE);
@@ -325,50 +365,9 @@ const make = Effect.gen(function* () {
         ),
       );
 
-  /**
-   * How this person invites. Members can't read the org's invite setting, so we ask the relay to
-   * file a request for the caller's own address. Nothing is filed: the relay refuses with
-   * "add people directly" when invites are open, and "already used" only once it has decided
-   * that invites are by request.
-   */
-  const invitesFor = (url: string, identity: Identity) => {
-    if (identity.orgRole === "super_admin" || identity.orgRole === "admin")
-      return Effect.succeed("add" as const);
-    if (identity.orgRole !== "member") return Effect.succeed("none" as const);
-    return call(url, "teamrelay.requestinvite", [
-      identity.email,
-      identity.displayName,
-      "member",
-    ]).pipe(
-      Effect.map(() => "request" as const),
-      Effect.catch((error) => {
-        const detail = isTeamRelayError(error) ? error.detail : "";
-        if (/add people directly/.test(detail)) return Effect.succeed("add" as const);
-        if (/already used/.test(detail)) return Effect.succeed("request" as const);
-        return Effect.succeed("none" as const);
-      }),
-    );
-  };
-
-  const permissionsFor = (url: string, identity: Identity) =>
-    Effect.all(
-      [
-        call(url, "teamrelay.mypermissions", []).pipe(Effect.flatMap(decodePermissions)),
-        invitesFor(url, identity),
-      ],
-      { concurrency: "unbounded" },
-    ).pipe(
-      Effect.map(([granted, invites]): TeamRelayPermissions => ({ ...granted, invites })),
-      Effect.orElseSucceed(() => null),
-    );
-
-  const currentSession = Effect.gen(function* () {
-    const open = yield* Ref.get(session);
-    if (open === null) return null;
-    if (Date.parse(open.expiresAt) > (yield* Clock.currentTimeMillis)) return open;
-    yield* Ref.set(session, null);
-    return null;
-  });
+  /** How this person invites, as `teamrelay.mypermissions` reports it for a Member. */
+  const invitesOf = (decision: RelayPermissions["invite"]["member"]) =>
+    decision === "allow" ? "add" : decision === "request" ? "request" : "none";
 
   const status: Effect.Effect<TeamRelayStatus, TeamRelayError> = Effect.gen(function* () {
     const url = yield* relayUrl;
@@ -394,15 +393,27 @@ const make = Effect.gen(function* () {
     return yield* call(url, "teamrelay.whoami", []).pipe(
       Effect.flatMap(decodeIdentity),
       Effect.flatMap((identity) =>
-        Effect.all([permissionsFor(url, identity), currentSession]).pipe(
-          Effect.map(([permissions, complianceSession]): TeamRelayStatus => ({
-            ...base,
-            state: "connected",
-            identity,
-            detail: null,
-            permissions,
-            complianceSession: permissions?.complianceOfficer ? complianceSession : null,
-          })),
+        call(url, "teamrelay.mypermissions", []).pipe(
+          Effect.flatMap(decodePermissions),
+          Effect.option,
+          Effect.map((granted): TeamRelayStatus => {
+            const relay = granted._tag === "Some" ? granted.value : null;
+            return {
+              ...base,
+              state: "connected",
+              identity,
+              detail: null,
+              permissions:
+                relay === null
+                  ? null
+                  : {
+                      confidentialMode: relay.confidentialMode,
+                      complianceOfficer: relay.complianceOfficer,
+                      invites: invitesOf(relay.invite.member),
+                    },
+              complianceSession: relay?.complianceOfficer ? relay.complianceSession : null,
+            };
+          }),
         ),
       ),
       Effect.catch((error) => {
@@ -455,16 +466,12 @@ const make = Effect.gen(function* () {
     switch (action._tag) {
       case "bindGoogle":
         return yield* bindGoogle(url, action.idToken);
-      case "startComplianceSession": {
-        const opened = yield* call(url, "teamrelay.compliance.startsession", [action.idToken]).pipe(
-          Effect.flatMap(decodeSession),
-          understood("session"),
-        );
-        return yield* Ref.set(session, { expiresAt: opened.expiresAt });
-      }
+      case "startComplianceSession":
+        yield* call(url, "teamrelay.compliance.startsession", [action.idToken]);
+        return;
       case "endComplianceSession":
         yield* call(url, "teamrelay.compliance.endsession", []);
-        return yield* Ref.set(session, null);
+        return;
       default: {
         const { method, params } = adminParams(action);
         yield* call(url, method, params);
@@ -483,6 +490,9 @@ const make = Effect.gen(function* () {
           Effect.flatMap(decodeInviteRequests),
         ),
         retention: call(url, "teamrelay.listretention", []).pipe(Effect.flatMap(decodeRetention)),
+        fullAccessShares: call(url, "teamrelay.listfullaccessshares", []).pipe(
+          Effect.flatMap(decodeFullAccess),
+        ),
       },
       { concurrency: "unbounded" },
     ).pipe(understood("org admin answer"));
@@ -526,12 +536,158 @@ const make = Effect.gen(function* () {
     yield* secrets
       .remove(TEAM_RELAY_KEY_SECRET)
       .pipe(Effect.mapError(failed("The old key could not be removed")));
-    // A session belongs to the old key; the relay won't honour it for the new one.
-    yield* Ref.set(session, null);
     return yield* status;
   }).pipe(Effect.withSpan("TeamRelay.rotateKey"));
 
-  return TeamRelay.of({ status, people, admin, rotateKey, org, holds, compliance });
+  /** Called when the hold or search form opens; the relay audits each call. */
+  const complianceDirectory = Effect.gen(function* () {
+    const url = yield* requireUrl;
+    return yield* call(url, "teamrelay.compliance.directory", []).pipe(
+      Effect.flatMap(decodeDirectory),
+      understood("directory"),
+    );
+  }).pipe(Effect.withSpan("TeamRelay.complianceDirectory"));
+
+  const credentials = Effect.gen(function* () {
+    const url = yield* requireUrl;
+    const key = yield* secretKey;
+    return { url, secretKey: key, pubkey: bytesToHex(schnorr.getPublicKey(key)) };
+  });
+
+  const myPermissions = Effect.gen(function* () {
+    const url = yield* requireUrl;
+    return yield* call(url, "teamrelay.mypermissions", []).pipe(
+      Effect.flatMap(decodePermissions),
+      understood("permissions"),
+    );
+  }).pipe(Effect.withSpan("TeamRelay.myPermissions"));
+
+  const relayPubkey = Effect.gen(function* () {
+    const url = yield* requireUrl;
+    const known = relayPubkeys.get(url);
+    if (known) return known;
+    const response = yield* http
+      .execute(
+        HttpClientRequest.get(adminEndpoint(url)).pipe(
+          HttpClientRequest.setHeader("accept", "application/nostr+json"),
+        ),
+      )
+      .pipe(
+        Effect.timeout("15 seconds"),
+        Effect.mapError(
+          () =>
+            new TeamRelayError({ reason: "unreachable", detail: "The relay couldn't be reached." }),
+        ),
+      );
+    const info = yield* response.json.pipe(
+      Effect.flatMap(decodeRelayInfo),
+      understood("information document"),
+    );
+    relayPubkeys.set(url, info.pubkey);
+    return info.pubkey;
+  }).pipe(Effect.withSpan("TeamRelay.relayPubkey"));
+
+  /** A kind 24242 Blossom auth (BUD-01) that names one blob and expires soon. */
+  const blossomAuthorization = (
+    key: Uint8Array,
+    verb: "upload" | "get",
+    sha256Hex: string,
+    now: number,
+    groupId?: string,
+  ) => {
+    const pubkey = bytesToHex(schnorr.getPublicKey(key));
+    const tags = [
+      ["t", verb],
+      ["x", sha256Hex],
+      ["expiration", String(now + BLOSSOM_AUTH_SECONDS)],
+      ...(groupId ? [["h", groupId]] : []),
+    ];
+    const id = bytesToHex(
+      sha256(encoder.encode(JSON.stringify([0, pubkey, now, 24242, tags, ""]))),
+    );
+    const sig = bytesToHex(schnorr.sign(id, key));
+    return nostrAuthorization({ id, pubkey, created_at: now, kind: 24242, tags, content: "", sig });
+  };
+
+  const blossomFailure = (response: HttpClientResponse.HttpClientResponse) =>
+    new TeamRelayError({
+      reason: "refused",
+      detail:
+        response.headers["x-reason"] ?? `The relay's file store answered HTTP ${response.status}.`,
+      status: response.status,
+    });
+
+  const blossomUnreachable = () =>
+    new TeamRelayError({
+      reason: "unreachable",
+      detail: "The relay's file store couldn't be reached.",
+    });
+
+  const blossomUpload = Effect.fn("TeamRelay.blossomUpload")(function* (input: {
+    readonly groupId: string;
+    readonly bytes: Uint8Array;
+    readonly mime: string;
+  }) {
+    const url = yield* requireUrl;
+    const key = yield* secretKey;
+    const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+    const hash = bytesToHex(sha256(input.bytes));
+    const response = yield* http
+      .execute(
+        HttpClientRequest.put(new URL("/upload", adminEndpoint(url)).toString()).pipe(
+          HttpClientRequest.setHeader(
+            "authorization",
+            blossomAuthorization(key, "upload", hash, now, input.groupId),
+          ),
+          HttpClientRequest.bodyUint8Array(input.bytes, input.mime || "application/octet-stream"),
+        ),
+      )
+      .pipe(Effect.timeout("60 seconds"), Effect.mapError(blossomUnreachable));
+    if (response.status !== 200) return yield* blossomFailure(response);
+    const uploaded = yield* response.json.pipe(Effect.flatMap(decodeUpload), understood("upload"));
+    return { sha256: uploaded.sha256, size: uploaded.size };
+  });
+
+  const blossomDownload = Effect.fn("TeamRelay.blossomDownload")(function* (sha256Hex: string) {
+    const url = yield* requireUrl;
+    const key = yield* secretKey;
+    const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+    const response = yield* http
+      .execute(
+        HttpClientRequest.get(new URL(`/${sha256Hex}`, adminEndpoint(url)).toString()).pipe(
+          HttpClientRequest.setHeader(
+            "authorization",
+            blossomAuthorization(key, "get", sha256Hex, now),
+          ),
+        ),
+      )
+      .pipe(Effect.timeout("60 seconds"), Effect.mapError(blossomUnreachable));
+    if (response.status !== 200) return yield* blossomFailure(response);
+    const buffer = yield* response.arrayBuffer.pipe(Effect.mapError(blossomUnreachable));
+    return {
+      mime: response.headers["content-type"] ?? "application/octet-stream",
+      bytes: new Uint8Array(buffer),
+    };
+  });
+
+  return TeamRelay.of({
+    status,
+    people,
+    admin,
+    rotateKey,
+    org,
+    holds,
+    compliance,
+    complianceDirectory,
+    credentials,
+    call: Effect.fn("TeamRelay.callRelay")(function* (method, params, key) {
+      return yield* call(yield* requireUrl, method, params, key);
+    }),
+    myPermissions,
+    relayPubkey,
+    blossomUpload,
+    blossomDownload,
+  });
 });
 
 export const layer = Layer.effect(TeamRelay, make);

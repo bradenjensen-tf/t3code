@@ -64,6 +64,9 @@ import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as TeamRelay from "./teamRelay/TeamRelay.ts";
+import * as TeamRelayChat from "./teamRelay/TeamRelayChat.ts";
+import * as TeamRelayHost from "./teamRelay/TeamRelayHost.ts";
+import * as TeamRelaySocket from "./teamRelay/TeamRelaySocket.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
 import * as IssueTrackerRegistry from "./issue/IssueTrackerRegistry.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
@@ -950,6 +953,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
   ),
+  // Keeps shared Team Relay threads mirrored and their collaborators' actions heard.
+  Layer.effectDiscard(TeamRelayHost.TeamRelayHost.pipe(Effect.flatMap((host) => host.start))),
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
@@ -974,7 +979,12 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(layerPullRequestService),
   Layer.provide(layerThreadIssueService),
   Layer.provide(layerIssueService),
-  Layer.provide(TeamRelay.layer),
+  Layer.provide(
+    Layer.mergeAll(TeamRelayChat.layer, TeamRelayHost.layer).pipe(
+      Layer.provide(TeamRelaySocket.layer),
+      Layer.provideMerge(TeamRelay.layer),
+    ),
+  ),
   // The same activity instance RunExecutionService reports to, by layer memoization.
   Layer.provide(
     ServerBrowser.layer.pipe(

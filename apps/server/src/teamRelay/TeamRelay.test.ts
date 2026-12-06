@@ -2,7 +2,6 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { schnorr } from "@noble/curves/secp256k1";
@@ -119,6 +118,27 @@ const layerFor = (settings: Partial<ServerSettings>, relay: Layer.Layer<HttpClie
 
 const BOB = { personId: "p-bob", email: "bob@x.test", displayName: "Bob", orgRole: "admin" };
 
+type InviteDecision = "allow" | "request" | "deny";
+/** `teamrelay.mypermissions` as the relay answers it. */
+const permissions = (
+  overrides: {
+    confidentialMode?: boolean;
+    complianceOfficer?: boolean;
+    complianceSession?: { expiresAt: string } | null;
+    member?: InviteDecision;
+  } = {},
+) => ({
+  status: 200,
+  body: {
+    result: {
+      confidentialMode: overrides.confidentialMode ?? false,
+      complianceOfficer: overrides.complianceOfficer ?? false,
+      complianceSession: overrides.complianceSession ?? null,
+      invite: { member: overrides.member ?? "allow", guest: "deny" },
+    },
+  },
+});
+
 describe("TeamRelay", () => {
   it.effect("refuses every call while the Labs flag is off", () => {
     const { layer } = layerFor(
@@ -167,10 +187,7 @@ describe("TeamRelay", () => {
         method === "teamrelay.whoami"
           ? { status: 200, body: { result: BOB } }
           : method === "teamrelay.mypermissions"
-            ? {
-                status: 200,
-                body: { result: { confidentialMode: true, complianceOfficer: false } },
-              }
+            ? permissions({ confidentialMode: true })
             : { status: 400, body: { error: "?" } },
       ),
     );
@@ -350,34 +367,26 @@ describe("TeamRelay", () => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("asks a Member's invite mode without filing a request", () => {
-    let detail = "that email is already used";
+  it.effect("reads the invite mode from the relay and never files a request to find it", () => {
+    let member: InviteDecision = "request";
     const seen: Seen[] = [];
     const { layer } = layerFor(
       { teamRelayEnabled: true, teamRelayUrl: RELAY },
       fakeRelay(seen, (method) => {
         if (method === "teamrelay.whoami")
           return { status: 200, body: { result: { ...BOB, orgRole: "member" } } };
-        if (method === "teamrelay.mypermissions")
-          return {
-            status: 200,
-            body: { result: { confidentialMode: false, complianceOfficer: false } },
-          };
-        return { status: 403, body: { error: detail } };
+        if (method === "teamrelay.mypermissions") return permissions({ member });
+        return { status: 403, body: { error: "?" } };
       }),
     );
     return Effect.gen(function* () {
       const relay = yield* TeamRelay.TeamRelay;
       expect((yield* relay.status).permissions?.invites).toBe("request");
-      expect(seen.find((s) => s.method === "teamrelay.requestinvite")?.params).toEqual([
-        BOB.email,
-        BOB.displayName,
-        "member",
-      ]);
-      detail = "you can add people directly";
+      member = "allow";
       expect((yield* relay.status).permissions?.invites).toBe("add");
-      detail = "inviting is not allowed for this role";
+      member = "deny";
       expect((yield* relay.status).permissions?.invites).toBe("none");
+      expect(seen.map((s) => s.method)).not.toContain("teamrelay.requestinvite");
     }).pipe(Effect.provide(layer));
   });
 
@@ -442,6 +451,16 @@ describe("TeamRelay", () => {
         compliance: [],
       },
       "teamrelay.listinviterequests": [],
+      "teamrelay.listfullaccessshares": [
+        {
+          thread: "t3-abc",
+          ownerId: "p-bob",
+          subjectType: "person",
+          subjectId: "p-ann",
+          grantedBy: "p-bob",
+          grantedAt: "2026-12-04T00:00:00Z",
+        },
+      ],
       "teamrelay.listretention": [
         { scope: "org", target: "", keepDays: null, setBy: "p-bob", setAt: "2026-12-03T00:00:00Z" },
       ],
@@ -463,15 +482,18 @@ describe("TeamRelay", () => {
       expect(read.settings.threadShareCaps.member).toBe("prompt");
       expect(read.grants.confidential[0]?.subjectId).toBe("g1");
       expect(read.retention[0]?.keepDays).toBeNull();
+      expect(read.fullAccessShares.map((share) => [share.thread, share.subjectId])).toEqual([
+        ["t3-abc", "p-ann"],
+      ]);
       groups = [{ id: "g1" }];
       expect(yield* Effect.flip(relay.org)).toMatchObject({ reason: "failed" });
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("keeps a compliance session until it ends, expires or the key changes", () => {
+  it.effect("shows the compliance session the relay reports, and only to an officer", () => {
     const seen: Seen[] = [];
-    // The test clock starts at the epoch.
-    let later = "1970-01-01T01:00:00.000Z";
+    let session: { expiresAt: string } | null = null;
+    let complianceOfficer = true;
     const { layer } = layerFor(
       { teamRelayEnabled: true, teamRelayUrl: RELAY },
       fakeRelay(seen, (method) => {
@@ -479,13 +501,12 @@ describe("TeamRelay", () => {
           case "teamrelay.whoami":
             return { status: 200, body: { result: BOB } };
           case "teamrelay.mypermissions":
-            return {
-              status: 200,
-              body: { result: { confidentialMode: false, complianceOfficer: true } },
-            };
+            return permissions({ complianceOfficer, complianceSession: session });
           case "teamrelay.compliance.startsession":
-            return { status: 200, body: { result: { sessionId: "s1", expiresAt: later } } };
+            session = { expiresAt: "2026-12-05T01:00:00.000Z" };
+            return { status: 200, body: { result: { sessionId: "s1", ...session } } };
           case "teamrelay.compliance.endsession":
+            session = null;
             return { status: 200, body: { result: { ended: 1 } } };
           default:
             return { status: 400, body: { error: "?" } };
@@ -496,17 +517,17 @@ describe("TeamRelay", () => {
       const relay = yield* TeamRelay.TeamRelay;
       expect((yield* relay.status).complianceSession).toBeNull();
       yield* relay.admin({ _tag: "startComplianceSession", idToken: "step-up" });
-      expect((yield* relay.status).complianceSession).toEqual({ expiresAt: later });
+      expect((yield* relay.status).complianceSession).toEqual({
+        expiresAt: "2026-12-05T01:00:00.000Z",
+      });
+      // Another server's session, or one this server lost on restart, still shows.
+      session = { expiresAt: "2026-12-05T02:00:00.000Z" };
+      expect((yield* relay.status).complianceSession).toEqual(session);
       yield* relay.admin({ _tag: "endComplianceSession" });
       expect((yield* relay.status).complianceSession).toBeNull();
-      later = "1970-01-01T02:00:00.000Z";
-      yield* relay.admin({ _tag: "startComplianceSession", idToken: "step-up-2" });
-      yield* TestClock.adjust("90 minutes");
-      expect((yield* relay.status).complianceSession).toEqual({ expiresAt: later });
-      yield* TestClock.adjust("31 minutes");
+      session = { expiresAt: "2026-12-05T03:00:00.000Z" };
+      complianceOfficer = false;
       expect((yield* relay.status).complianceSession).toBeNull();
-      yield* relay.admin({ _tag: "startComplianceSession", idToken: "step-up-3" });
-      expect((yield* relay.rotateKey).complianceSession).toBeNull();
       expect(
         seen
           .filter((s) => s.method.startsWith("teamrelay.compliance"))
@@ -514,9 +535,44 @@ describe("TeamRelay", () => {
       ).toEqual([
         ["teamrelay.compliance.startsession", ["step-up"]],
         ["teamrelay.compliance.endsession", []],
-        ["teamrelay.compliance.startsession", ["step-up-2"]],
-        ["teamrelay.compliance.startsession", ["step-up-3"]],
       ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("reads the compliance directory once per call and refuses a malformed one", () => {
+    let directory: unknown = {
+      people: [
+        {
+          id: "p-ann",
+          email: "ann@x.test",
+          displayName: "Ann",
+          orgRole: "member",
+          status: "active",
+        },
+      ],
+      channels: [
+        { id: "c-1", groupId: "general", name: "General", kind: "public", archivedAt: null },
+      ],
+    };
+    const seen: Seen[] = [];
+    const { layer } = layerFor(
+      { teamRelayEnabled: true, teamRelayUrl: RELAY },
+      fakeRelay(seen, (method) =>
+        method === "teamrelay.compliance.directory"
+          ? { status: 200, body: { result: directory } }
+          : { status: 400, body: { error: "?" } },
+      ),
+    );
+    return Effect.gen(function* () {
+      const relay = yield* TeamRelay.TeamRelay;
+      const read = yield* relay.complianceDirectory;
+      expect(read.people.map((p) => p.displayName)).toEqual(["Ann"]);
+      expect(read.channels.map((c) => c.groupId)).toEqual(["general"]);
+      expect(seen.map((s) => [s.method, s.params])).toEqual([
+        ["teamrelay.compliance.directory", []],
+      ]);
+      directory = { people: [{ id: "p-ann" }], channels: [] };
+      expect(yield* Effect.flip(relay.complianceDirectory)).toMatchObject({ reason: "failed" });
     }).pipe(Effect.provide(layer));
   });
 

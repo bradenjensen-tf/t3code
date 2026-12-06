@@ -168,6 +168,20 @@ export const TeamRelayRetentionPolicy = Schema.Struct({
 });
 export type TeamRelayRetentionPolicy = typeof TeamRelayRetentionPolicy.Type;
 
+export const TeamRelayShareSubjectType = Schema.Literals(["person", "group", "channel"]);
+export type TeamRelayShareSubjectType = typeof TeamRelayShareSubjectType.Type;
+
+/** An open full-access share: Admins see every one, since full access runs code on the owner's machine. */
+export const TeamRelayFullAccessShare = Schema.Struct({
+  thread: Schema.String,
+  ownerId: Schema.String,
+  subjectType: TeamRelayShareSubjectType,
+  subjectId: Schema.String,
+  grantedBy: Schema.String,
+  grantedAt: Schema.String,
+});
+export type TeamRelayFullAccessShare = typeof TeamRelayFullAccessShare.Type;
+
 /** Everything a relay Admin sees in org admin, read in one go. */
 export const TeamRelayOrg = Schema.Struct({
   settings: TeamRelayOrgSettings,
@@ -175,6 +189,7 @@ export const TeamRelayOrg = Schema.Struct({
   grants: TeamRelayGrants,
   inviteRequests: Schema.Array(TeamRelayInviteRequest),
   retention: Schema.Array(TeamRelayRetentionPolicy),
+  fullAccessShares: Schema.Array(TeamRelayFullAccessShare),
 });
 export type TeamRelayOrg = typeof TeamRelayOrg.Type;
 

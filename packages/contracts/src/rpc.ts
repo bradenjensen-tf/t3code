@@ -251,6 +251,19 @@ import {
   TeamRelayStatus,
 } from "./teamRelay.ts";
 import {
+  TeamRelayChatAction,
+  TeamRelayChatActionResult,
+  TeamRelayChatEvent,
+  TeamRelayChatHistory,
+  TeamRelayChatHistoryInput,
+  TeamRelayChatOverview,
+  TeamRelayChatSubscribeInput,
+  TeamRelayComplianceDirectory,
+  TeamRelayThreadShareAction,
+  TeamRelayThreadShareInput,
+  TeamRelayThreadSharing,
+} from "./teamRelayChat.ts";
+import {
   PullRequestActionInput,
   PullRequestActivity,
   PullRequestChangeBreakdown,
@@ -756,6 +769,13 @@ export const WS_METHODS = {
   teamRelayOrg: "teamRelay.org",
   teamRelayHolds: "teamRelay.holds",
   teamRelayCompliance: "teamRelay.compliance",
+  teamRelayComplianceDirectory: "teamRelay.complianceDirectory",
+  teamRelayChatOverview: "teamRelay.chatOverview",
+  teamRelayChatHistory: "teamRelay.chatHistory",
+  teamRelayChatSubscribe: "teamRelay.chatSubscribe",
+  teamRelayChatAction: "teamRelay.chatAction",
+  teamRelayThreadSharing: "teamRelay.threadSharing",
+  teamRelayThreadShareAction: "teamRelay.threadShareAction",
 
   sourceControlLookupRepository: "sourceControl.lookupRepository",
   sourceControlCloneRepository: "sourceControl.cloneRepository",
@@ -1694,6 +1714,56 @@ const WsTeamRelayHoldsRpc = Rpc.make(WS_METHODS.teamRelayHolds, {
 const WsTeamRelayComplianceRpc = Rpc.make(WS_METHODS.teamRelayCompliance, {
   payload: TeamRelayComplianceAction,
   success: TeamRelayComplianceResult,
+  error: TeamRelayRpcError,
+});
+
+/** People and channels for picking hold scope; needs a compliance session, and the relay audits it. */
+const WsTeamRelayComplianceDirectoryRpc = Rpc.make(WS_METHODS.teamRelayComplianceDirectory, {
+  payload: Schema.Struct({}),
+  success: TeamRelayComplianceDirectory,
+  error: TeamRelayRpcError,
+});
+
+/** The channels, DMs and shared threads this server's key can see on the Team Relay. */
+const WsTeamRelayChatOverviewRpc = Rpc.make(WS_METHODS.teamRelayChatOverview, {
+  payload: Schema.Struct({}),
+  success: TeamRelayChatOverview,
+  error: TeamRelayRpcError,
+});
+
+/** One page of a conversation, newest first from `before`. */
+const WsTeamRelayChatHistoryRpc = Rpc.make(WS_METHODS.teamRelayChatHistory, {
+  payload: TeamRelayChatHistoryInput,
+  success: TeamRelayChatHistory,
+  error: TeamRelayRpcError,
+});
+
+/** Live chat: whole messages for the conversation on screen, pings for the rest. */
+const WsTeamRelayChatSubscribeRpc = Rpc.make(WS_METHODS.teamRelayChatSubscribe, {
+  payload: TeamRelayChatSubscribeInput,
+  success: TeamRelayChatEvent,
+  error: TeamRelayRpcError,
+  stream: true,
+});
+
+/** Posts, edits, DMs, files and shared-thread actions, signed with this server's key. */
+const WsTeamRelayChatActionRpc = Rpc.make(WS_METHODS.teamRelayChatAction, {
+  payload: TeamRelayChatAction,
+  success: TeamRelayChatActionResult,
+  error: TeamRelayRpcError,
+});
+
+/** Who a local thread is shared with on the Team Relay. */
+const WsTeamRelayThreadSharingRpc = Rpc.make(WS_METHODS.teamRelayThreadSharing, {
+  payload: TeamRelayThreadShareInput,
+  success: TeamRelayThreadSharing,
+  error: TeamRelayRpcError,
+});
+
+/** Shares, re-levels or revokes a local thread; the first share starts mirroring it. */
+const WsTeamRelayThreadShareActionRpc = Rpc.make(WS_METHODS.teamRelayThreadShareAction, {
+  payload: TeamRelayThreadShareAction,
+  success: Schema.Void,
   error: TeamRelayRpcError,
 });
 
@@ -2694,6 +2764,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsTeamRelayOrgRpc,
   WsTeamRelayHoldsRpc,
   WsTeamRelayComplianceRpc,
+  WsTeamRelayComplianceDirectoryRpc,
+  WsTeamRelayChatOverviewRpc,
+  WsTeamRelayChatHistoryRpc,
+  WsTeamRelayChatSubscribeRpc,
+  WsTeamRelayChatActionRpc,
+  WsTeamRelayThreadSharingRpc,
+  WsTeamRelayThreadShareActionRpc,
   WsGuestShareCreateRpc,
   WsServerProbeRpc,
   WsServerGetConfigRpc,
