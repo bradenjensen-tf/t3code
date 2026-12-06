@@ -241,6 +241,12 @@ import {
 } from "./guestShare.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
+  TeamRelayAdminAction,
+  TeamRelayError,
+  TeamRelayPeople,
+  TeamRelayStatus,
+} from "./teamRelay.ts";
+import {
   PullRequestActionInput,
   PullRequestActivity,
   PullRequestChangeBreakdown,
@@ -739,6 +745,10 @@ export const WS_METHODS = {
   issueTrackersList: "issueTrackers.list",
   issueTrackersConnect: "issueTrackers.connect",
   issueTrackersBindProject: "issueTrackers.bindProject",
+  teamRelayStatus: "teamRelay.status",
+  teamRelayPeople: "teamRelay.people",
+  teamRelayAdmin: "teamRelay.admin",
+  teamRelayRotateKey: "teamRelay.rotateKey",
 
   sourceControlLookupRepository: "sourceControl.lookupRepository",
   sourceControlCloneRepository: "sourceControl.cloneRepository",
@@ -1627,6 +1637,36 @@ const WsIssueTrackersConnectRpc = Rpc.make(WS_METHODS.issueTrackersConnect, {
   payload: IssueTrackerConnectInput,
   success: IssueTrackerConnection,
   error: IssueTrackerRpcError,
+});
+
+const TeamRelayRpcError = Schema.Union([TeamRelayError, EnvironmentAuthorizationError]);
+
+/** This server's key for the Team Relay and who the relay says it belongs to (Labs). */
+const WsTeamRelayStatusRpc = Rpc.make(WS_METHODS.teamRelayStatus, {
+  payload: Schema.Struct({}),
+  success: TeamRelayStatus,
+  error: TeamRelayRpcError,
+});
+
+/** Everyone in the org, for relay Admins; the relay refuses anyone else. */
+const WsTeamRelayPeopleRpc = Rpc.make(WS_METHODS.teamRelayPeople, {
+  payload: Schema.Struct({}),
+  success: TeamRelayPeople,
+  error: TeamRelayRpcError,
+});
+
+/** One admin action, signed with this server's key; the relay checks the caller's role. */
+const WsTeamRelayAdminRpc = Rpc.make(WS_METHODS.teamRelayAdmin, {
+  payload: TeamRelayAdminAction,
+  success: Schema.Void,
+  error: TeamRelayRpcError,
+});
+
+/** Replaces this server's key. The old one stays bound until an admin revokes it. */
+const WsTeamRelayRotateKeyRpc = Rpc.make(WS_METHODS.teamRelayRotateKey, {
+  payload: Schema.Struct({}),
+  success: TeamRelayStatus,
+  error: TeamRelayRpcError,
 });
 
 const WsIssueTrackersBindProjectRpc = Rpc.make(WS_METHODS.issueTrackersBindProject, {
@@ -2619,6 +2659,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueTrackersListRpc,
   WsIssueTrackersConnectRpc,
   WsIssueTrackersBindProjectRpc,
+  WsTeamRelayStatusRpc,
+  WsTeamRelayPeopleRpc,
+  WsTeamRelayAdminRpc,
+  WsTeamRelayRotateKeyRpc,
   WsGuestShareCreateRpc,
   WsServerProbeRpc,
   WsServerGetConfigRpc,

@@ -13,6 +13,7 @@ vi.mock("./useAvailableSettingsSearchItems", () => ({
     { id: "theme", title: "Theme", to: "/settings/appearance" },
   ],
   useHasSecretProvidersEnvironment: () => false,
+  useHasTeamRelayEnvironment: () => false,
 }));
 vi.mock("../chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
 

@@ -44,6 +44,7 @@ export function LabsSettingsPanel() {
         <LinkedEnvironmentsRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
+        <TeamRelayRow />
         <PromptSuggestionsRow />
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
@@ -220,6 +221,38 @@ function WorkflowsRow() {
           checked={settings.workflowsEnabled}
           onCheckedChange={(checked) => updateSettings({ workflowsEnabled: Boolean(checked) })}
           aria-label={gt`Workflows`}
+        />
+      }
+    />
+  );
+}
+
+function TeamRelayRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("team-relay-beta")}
+      settingKeys={["teamRelayEnabled"]}
+      description={
+        settings.teamRelayEnabled ? (
+          <T>
+            Connect this server to your org's self-hosted Team Relay and manage its people. Set it
+            up in <Link to="/settings/team-relay">Settings → Team Relay</Link>.
+          </T>
+        ) : (
+          gt`Connect this server to your org's self-hosted Team Relay and manage its people. While off, this server makes no Team Relay calls; its key is kept.`
+        )
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["teamRelayEnabled"]}
+          checked={settings.teamRelayEnabled}
+          onCheckedChange={(checked) => updateSettings({ teamRelayEnabled: Boolean(checked) })}
+          aria-label={gt`Team Relay`}
         />
       }
     />
