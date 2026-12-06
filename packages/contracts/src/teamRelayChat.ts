@@ -251,10 +251,11 @@ export const TeamRelayThreadSharing = Schema.Struct({
       level: TeamRelayThreadShareLevel,
     }),
   ),
-  /** People and groups to pick from; the relay lists them for Admins only. */
+  /** Who this person may share the thread with (`teamrelay.sharetargets`). */
   candidates: Schema.Struct({
     people: Schema.Array(Schema.Struct({ id: Schema.String, displayName: Schema.String })),
     groups: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+    channels: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
   }),
   /** The highest level a share can give each role; null when org settings aren't readable. */
   caps: Schema.NullOr(Schema.Record(TeamRelayOrgRole, TeamRelayThreadShareLevel)),

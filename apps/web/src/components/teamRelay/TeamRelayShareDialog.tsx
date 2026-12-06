@@ -26,7 +26,6 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
-import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { teamRelayShareDialogThreadAtom } from "./teamRelayShareDialogState";
 
@@ -108,13 +107,17 @@ function TeamRelayShareDialog({
         }))
       : subjectType === "group"
         ? (data?.candidates.groups ?? [])
-        : [];
+        : (data?.candidates.channels ?? []).map((channel) => ({
+            id: channel.id,
+            name: `#${channel.name}`,
+          }));
   const subjectName = (type: TeamRelayShareSubjectType, id: string) =>
     (type === "person"
-      ? data?.people.find((person) => person.personId === id)?.displayName
+      ? (data?.people.find((person) => person.personId === id)?.displayName ??
+        data?.candidates.people.find((person) => person.id === id)?.displayName)
       : type === "group"
         ? data?.candidates.groups.find((group) => group.id === id)?.name
-        : undefined) ?? id;
+        : data?.candidates.channels.find((channel) => channel.id === id)?.name) ?? id;
   const typeLabels = {
     person: gt({ context: "share a thread with one person" })`Person`,
     group: gt({ context: "share a thread with a people group" })`Group`,
@@ -230,36 +233,25 @@ function TeamRelayShareDialog({
                     ))}
                   </SelectPopup>
                 </Select>
-                {candidates.length > 0 ? (
-                  <Select
-                    value={subjectId}
-                    onValueChange={(value) => setSubjectId((value as string) ?? "")}
-                  >
-                    <SelectTrigger size="sm" className="min-w-44" aria-label={gt`Who`}>
-                      <SelectValue>
-                        {candidates.find((candidate) => candidate.id === subjectId)?.name ??
-                          gt`Choose…`}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {candidates.map((candidate) => (
-                        <SelectItem key={candidate.id} value={candidate.id}>
-                          {candidate.name}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-                ) : (
-                  <Input
-                    className="w-56"
-                    aria-label={gt`ID`}
-                    placeholder={
-                      subjectType === "channel" ? gt`Channel ID` : gt`Person or group ID`
-                    }
-                    value={subjectId}
-                    onChange={(event) => setSubjectId(event.currentTarget.value)}
-                  />
-                )}
+                <Select
+                  value={subjectId}
+                  disabled={candidates.length === 0}
+                  onValueChange={(value) => setSubjectId((value as string) ?? "")}
+                >
+                  <SelectTrigger size="sm" className="min-w-44" aria-label={gt`Who`}>
+                    <SelectValue>
+                      {candidates.find((candidate) => candidate.id === subjectId)?.name ??
+                        gt`Choose…`}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {candidates.map((candidate) => (
+                      <SelectItem key={candidate.id} value={candidate.id}>
+                        {candidate.name}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
                 <Select
                   value={level}
                   onValueChange={(value) => value && setLevel(value as TeamRelayThreadShareLevel)}
@@ -288,9 +280,9 @@ function TeamRelayShareDialog({
                   {gt`Full access lets them answer approvals and change the thread as if they were you.`}
                 </p>
               ) : null}
-              {data && candidates.length === 0 && subjectType !== "channel" ? (
+              {data && candidates.length === 0 ? (
                 <p className="text-muted-foreground text-xs">
-                  {gt`The relay lists people and groups for Admins only. Ask an Admin for the ID.`}
+                  {gt`There's no one of this kind you can share with.`}
                 </p>
               ) : null}
               {data?.caps ? (

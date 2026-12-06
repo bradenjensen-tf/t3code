@@ -22,8 +22,6 @@ import {
   RuntimeRequestId,
   TeamRelayError,
   TeamRelayIdentity,
-  TeamRelayPeople,
-  TeamRelayGroup,
   TeamRelayOrgSettings,
   TeamRelayThreadActivity,
   ThreadId,
@@ -90,9 +88,16 @@ const decodeShares = Schema.decodeUnknownEffect(
     ),
   }),
 );
-const decodePeople = Schema.decodeUnknownEffect(TeamRelayPeople);
-const decodeGroups = Schema.decodeUnknownEffect(Schema.Array(TeamRelayGroup));
-const decodeSettings = Schema.decodeUnknownEffect(TeamRelayOrgSettings);
+const decodeShareTargets = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    people: Schema.Array(Schema.Struct({ id: Schema.String, displayName: Schema.String })),
+    groups: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+    channels: Schema.Array(
+      Schema.Struct({ id: Schema.String, groupId: Schema.String, name: Schema.String }),
+    ),
+    caps: TeamRelayOrgSettings.fields.threadShareCaps,
+  }),
+);
 const decodePayload = Schema.decodeOption(ThreadActionPayload);
 const encodeActivity = Schema.encodeSync(Schema.fromJsonString(TeamRelayThreadActivity));
 
@@ -439,20 +444,18 @@ const make = Effect.gen(function* () {
           : Effect.fail(asRelayError("share list")(error)),
       ),
     );
-    // Only Admins can list people, groups and org settings; everyone else types an id.
-    const [people, groups, orgSettings] = yield* Effect.all(
-      [
-        relay.call("teamrelay.listpeople", []).pipe(Effect.flatMap(decodePeople), Effect.option),
-        relay.call("teamrelay.listgroups", []).pipe(Effect.flatMap(decodeGroups), Effect.option),
-        relay
-          .call("teamrelay.getorgsettings", [])
-          .pipe(Effect.flatMap(decodeSettings), Effect.option),
-      ],
-      { concurrency: "unbounded" },
-    );
-    const names = new Map(
-      Option.getOrElse(people, () => []).map((p) => [p.id, p.displayName] as const),
-    );
+    // A thread isn't on the relay until its first share; without one the relay answers for
+    // a new thread this person would own.
+    const targets = yield* relay
+      .call("teamrelay.sharetargets", Option.isSome(listed) ? [groupId] : [])
+      .pipe(Effect.flatMap(decodeShareTargets), Effect.option);
+    const candidates = Option.getOrElse(targets, () => ({
+      people: [],
+      groups: [],
+      channels: [],
+      caps: null,
+    }));
+    const names = new Map(candidates.people.map((p) => [p.id, p.displayName] as const));
     return {
       groupId: Option.isSome(listed) ? groupId : null,
       shares: Option.isSome(listed) ? listed.value.shares : [],
@@ -460,12 +463,11 @@ const make = Effect.gen(function* () {
         ? listed.value.people.map((p) => ({ ...p, displayName: names.get(p.personId) ?? null }))
         : [],
       candidates: {
-        people: Option.getOrElse(people, () => [])
-          .filter((p) => p.status === "active")
-          .map((p) => ({ id: p.id, displayName: p.displayName })),
-        groups: Option.getOrElse(groups, () => []).map((g) => ({ id: g.id, name: g.name })),
+        people: candidates.people.map((p) => ({ id: p.id, displayName: p.displayName })),
+        groups: candidates.groups,
+        channels: candidates.channels.map((c) => ({ id: c.id, name: c.name || c.groupId })),
       },
-      caps: Option.isSome(orgSettings) ? orgSettings.value.threadShareCaps : null,
+      caps: candidates.caps,
     } satisfies TeamRelayThreadSharing;
   });
 

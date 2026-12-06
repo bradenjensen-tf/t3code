@@ -84,6 +84,8 @@ const makeFakeRelay = Effect.fn("test.makeFakeRelay")(function* (options: {
   const hosts = new Map<string, string>();
   const channels = new Map<string, Channel>();
   const shares = new Map<string, Map<string, Level>>();
+  /** The thread argument of each `teamrelay.sharetargets` call ([] for a new thread). */
+  const shareTargetCalls: Array<ReadonlyArray<unknown>> = [];
   const events: Array<NostrEvent> = [];
   const hidden = new Set<string>();
   const conns = new Set<Conn>();
@@ -389,6 +391,25 @@ const makeFakeRelay = Effect.fn("test.makeFakeRelay")(function* (options: {
             yield* Effect.forEach(keysOf(subjectId), (k) => grant(thread, k, null));
             return reply({ result: { revoked: true } });
           }
+          case "teamrelay.sharetargets": {
+            shareTargetCalls.push(params);
+            return reply({
+              result: {
+                people: [
+                  { id: "p-bob", email: "bob@x.test", displayName: "Bob", orgRole: "member" },
+                ],
+                groups: [{ id: "g-1", name: "Design" }],
+                channels: [{ id: "c-1", groupId: "launch", name: "", kind: "public" }],
+                caps: {
+                  super_admin: "full",
+                  admin: "full",
+                  member: "prompt",
+                  multi_channel_guest: "comment",
+                  single_channel_guest: "view",
+                },
+              },
+            });
+          }
           case "teamrelay.listthreadshares": {
             const forThread = shares.get(params[0] as string);
             if (!channels.has(params[0] as string)) return reply({ error: "no such thread" }, 404);
@@ -414,7 +435,7 @@ const makeFakeRelay = Effect.fn("test.makeFakeRelay")(function* (options: {
   const next = (test: (event: NostrEvent) => boolean): Effect.Effect<NostrEvent> =>
     Queue.take(stored).pipe(Effect.filterOrElse(test, () => next(test)));
 
-  return { people, events, socket, http, next };
+  return { people, events, socket, http, next, shareTargetCalls };
 });
 
 type FakeRelay = Effect.Success<ReturnType<typeof makeFakeRelay>>;
@@ -661,6 +682,31 @@ describe("TeamRelayHost", () => {
       );
       return JSON.parse(answer.content) as { outcome: string; reason?: string };
     });
+
+  it.effect("lists share targets from the relay, for a new thread and then the shared one", () =>
+    withHost(true, ({ fake }) =>
+      Effect.gen(function* () {
+        const host = yield* TeamRelayHost.TeamRelayHost;
+        const before = yield* host.sharing(threadId);
+        expect(before.candidates).toEqual({
+          people: [{ id: "p-bob", displayName: "Bob" }],
+          groups: [{ id: "g-1", name: "Design" }],
+          channels: [{ id: "c-1", name: "launch" }],
+        });
+        expect(before.caps?.member).toBe("prompt");
+        yield* host.shareAction({
+          _tag: "share",
+          threadId,
+          subjectType: "person",
+          subjectId: "p-bob",
+          level: "view",
+        });
+        const after = yield* host.sharing(threadId);
+        expect(after.people).toEqual([{ personId: "p-bob", displayName: "Bob", level: "view" }]);
+        expect(fake.shareTargetCalls).toEqual([[], [TeamRelayHost.threadGroupId(HOST, threadId)]]);
+      }),
+    ),
+  );
 
   it.effect(
     "registers its host key, mirrors the thread, and runs a prompt from a prompt-level share",

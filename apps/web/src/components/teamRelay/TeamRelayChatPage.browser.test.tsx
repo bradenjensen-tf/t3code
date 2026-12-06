@@ -227,7 +227,7 @@ describe("TeamRelayShareDialog", () => {
         groupId: "t3-abc",
         shares: [{ subjectType: "person", subjectId: "p-bob", level: "view" }],
         people: [{ personId: "p-bob", displayName: "Bob", level: "view" }],
-        candidates: { people: [], groups: [] },
+        candidates: { people: [], groups: [], channels: [{ id: "c-1", name: "launch" }] },
         caps: null,
       },
     });
@@ -255,9 +255,22 @@ describe("TeamRelayShareDialog", () => {
     await userEvent.click(page.getByRole("option", { name: "Full" }));
     await expect.element(page.getByText("Full access lets them", { exact: false })).toBeVisible();
     await expect
-      .element(
-        page.getByText("The relay lists people and groups for Admins only.", { exact: false }),
-      )
+      .element(page.getByText("There's no one of this kind you can share with."))
       .toBeVisible();
+    await userEvent.click(page.getByRole("combobox", { name: "Share with" }));
+    await userEvent.click(page.getByRole("option", { name: "Channel" }));
+    await userEvent.click(page.getByRole("combobox", { name: "Who" }));
+    await userEvent.click(page.getByRole("option", { name: "#launch" }));
+    await userEvent.click(page.getByRole("button", { name: "Share", exact: true }));
+    expect(state.run).toHaveBeenLastCalledWith({
+      environmentId,
+      input: {
+        _tag: "share",
+        threadId: ThreadId.make("thread-1"),
+        subjectType: "channel",
+        subjectId: "c-1",
+        level: "full",
+      },
+    });
   });
 });

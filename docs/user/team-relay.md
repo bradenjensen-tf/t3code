@@ -36,7 +36,7 @@ Choose **Share on Team Relay** from a thread's menu or the command palette. Shar
 
 Your org caps the level each role can receive. Change a level or **Revoke** a share from the same dialog at any time. People you share with find the thread under **Shared threads** in Team Relay. Your server checks each person's level on every action it receives, so a refused action is reported back in the thread.
 
-Shared threads are stored on the relay, so your org's retention and legal holds cover them. The relay lists people and groups only for Admins. Everyone else needs the ID from an Admin.
+Shared threads are stored on the relay, so your org's retention and legal holds cover them. You pick from the people, groups and channels you may share with: guests only if they share a channel with you, and channels only ones you can see.
 
 ## Manage people
 
