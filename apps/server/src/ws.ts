@@ -2110,6 +2110,9 @@ export const layerWsRpc = (
         [WS_METHODS.teamRelayPeople]: () => teamRelay.people,
         [WS_METHODS.teamRelayAdmin]: (action) => teamRelay.admin(action),
         [WS_METHODS.teamRelayRotateKey]: () => teamRelay.rotateKey,
+        [WS_METHODS.teamRelayOrg]: () => teamRelay.org,
+        [WS_METHODS.teamRelayHolds]: () => teamRelay.holds,
+        [WS_METHODS.teamRelayCompliance]: (action) => teamRelay.compliance(action),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,

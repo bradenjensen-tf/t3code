@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { schnorr } from "@noble/curves/secp256k1";
@@ -18,13 +19,16 @@ const RELAY = "wss://relay.example.test/";
 interface Seen {
   readonly url: string;
   readonly method: string;
-  readonly params: ReadonlyArray<string>;
+  readonly params: ReadonlyArray<unknown>;
   readonly pubkey: string;
 }
 
+const GOOGLE = "https://relay.example.test/auth/google";
+
 /**
  * A relay that checks NIP-98 the way team-relay does (signature, kind, u, method, payload hash)
- * and answers from `answer`, keyed by method.
+ * and answers from `answer`, keyed by method. `POST /auth/google` is seen as method
+ * "auth/google" with the ID token as its one param.
  */
 const fakeRelay = (
   seen: Array<Seen>,
@@ -54,20 +58,25 @@ const fakeRelay = (
           ),
         );
         const tag = (name: string) => event.tags.find((t: string[]) => t[0] === name)?.[1];
+        const google = request.url === GOOGLE;
         const valid =
           id === event.id &&
           schnorr.verify(event.sig, event.id, event.pubkey) &&
           event.kind === 27235 &&
-          tag("u") === RELAY &&
+          tag("u") === (google ? GOOGLE : RELAY) &&
           tag("method") === "POST" &&
           tag("payload") === bytesToHex(sha256(body)) &&
-          request.headers["content-type"] === "application/nostr+json+rpc";
+          request.headers["content-type"] ===
+            (google ? "application/json" : "application/nostr+json+rpc");
         if (!valid)
           return HttpClientResponse.fromWeb(
             request,
             Response.json({ error: "bad NIP-98" }, { status: 401 }),
           );
-        const { method, params } = JSON.parse(new TextDecoder().decode(body));
+        const parsed = JSON.parse(new TextDecoder().decode(body));
+        const { method, params } = google
+          ? { method: "auth/google", params: [parsed.idToken] }
+          : parsed;
         seen.push({ url: request.url, method, params, pubkey: event.pubkey });
         const reply = answer(method, event.pubkey);
         return HttpClientResponse.fromWeb(
@@ -140,6 +149,9 @@ describe("TeamRelay", () => {
         state: "not-configured",
         identity: null,
         detail: null,
+        permissions: null,
+        googleNonces: null,
+        complianceSession: null,
       });
       expect(yield* Effect.flip(relay.people)).toMatchObject({ reason: "not-configured" });
       expect(seen).toEqual([]);
@@ -154,19 +166,39 @@ describe("TeamRelay", () => {
       fakeRelay(seen, (method) =>
         method === "teamrelay.whoami"
           ? { status: 200, body: { result: BOB } }
-          : { status: 400, body: { error: "?" } },
+          : method === "teamrelay.mypermissions"
+            ? {
+                status: 200,
+                body: { result: { confidentialMode: true, complianceOfficer: false } },
+              }
+            : { status: 400, body: { error: "?" } },
       ),
     );
     return Effect.gen(function* () {
       const relay = yield* TeamRelay.TeamRelay;
       const status = yield* relay.status;
-      expect(status).toMatchObject({ url: RELAY, state: "connected", identity: BOB, detail: null });
+      expect(status).toMatchObject({
+        url: RELAY,
+        state: "connected",
+        identity: BOB,
+        detail: null,
+        permissions: { confidentialMode: true, complianceOfficer: false, invites: "add" },
+        complianceSession: null,
+      });
       expect(status.pubkey).toMatch(/^[0-9a-f]{64}$/);
+      // The relay's bindNonce and stepUpNonce for this key.
+      const hex = (text: string) => bytesToHex(sha256(new TextEncoder().encode(text)));
+      expect(status.googleNonces).toEqual({
+        bind: hex(`team-relay-bind:${status.pubkey}`),
+        stepUp: hex(`team-relay-stepup:${status.pubkey}`),
+      });
       // The same key every time, posted to the relay's https form.
       yield* relay.status;
       expect(seen.map((s) => [s.url, s.method, s.pubkey])).toEqual([
         ["https://relay.example.test/", "teamrelay.whoami", status.pubkey],
+        ["https://relay.example.test/", "teamrelay.mypermissions", status.pubkey],
         ["https://relay.example.test/", "teamrelay.whoami", status.pubkey],
+        ["https://relay.example.test/", "teamrelay.mypermissions", status.pubkey],
       ]);
     }).pipe(Effect.provide(layer));
   });
@@ -216,6 +248,33 @@ describe("TeamRelay", () => {
       yield* relay.admin({ _tag: "reactivate", personId: "p1" });
       yield* relay.admin({ _tag: "addKey", personId: "p1", pubkey: "a".repeat(64) });
       yield* relay.admin({ _tag: "revokeKey", pubkey: "a".repeat(64), reason: "lost" });
+      yield* relay.admin({
+        _tag: "requestInvite",
+        email: "r@x.test",
+        displayName: "R",
+        orgRole: "member",
+      });
+      yield* relay.admin({ _tag: "decideInvite", requestId: "q1", decision: "decline" });
+      yield* relay.admin({
+        _tag: "setOrgSettings",
+        patch: { membersCanInvite: true, threadShareCaps: { member: "view" } },
+      });
+      yield* relay.admin({ _tag: "createGroup", name: "Legal" });
+      yield* relay.admin({ _tag: "archiveGroup", groupId: "g1" });
+      yield* relay.admin({ _tag: "addGroupMember", groupId: "g1", personId: "p1" });
+      yield* relay.admin({ _tag: "removeGroupMember", groupId: "g1", personId: "p1" });
+      yield* relay.admin({ _tag: "grantConfidential", subjectType: "group", subjectId: "g1" });
+      yield* relay.admin({ _tag: "revokeConfidential", subjectType: "person", subjectId: "p1" });
+      yield* relay.admin({ _tag: "grantCompliance", personId: "p1" });
+      yield* relay.admin({ _tag: "revokeCompliance", personId: "p1" });
+      yield* relay.admin({
+        _tag: "setRetention",
+        scope: "channel_kind",
+        target: "dm",
+        keepDays: null,
+      });
+      yield* relay.admin({ _tag: "createHold", hold: { caseId: "C-1", custodians: ["p1"] } });
+      yield* relay.admin({ _tag: "releaseHold", holdId: "h1" });
       expect(
         yield* Effect.flip(
           relay.admin({ _tag: "setRole", personId: "p1", orgRole: "super_admin" }),
@@ -231,6 +290,23 @@ describe("TeamRelay", () => {
         ["teamrelay.reactivate", ["p1"]],
         ["teamrelay.addkey", ["p1", "a".repeat(64)]],
         ["banpubkey", ["a".repeat(64), "lost"]],
+        ["teamrelay.requestinvite", ["r@x.test", "R", "member"]],
+        ["teamrelay.decideinvite", ["q1", "decline"]],
+        [
+          "teamrelay.setorgsettings",
+          [{ membersCanInvite: true, threadShareCaps: { member: "view" } }],
+        ],
+        ["teamrelay.creategroup", ["Legal"]],
+        ["teamrelay.archivegroup", ["g1"]],
+        ["teamrelay.addgroupmember", ["g1", "p1"]],
+        ["teamrelay.removegroupmember", ["g1", "p1"]],
+        ["teamrelay.grantconfidential", ["group", "g1"]],
+        ["teamrelay.revokeconfidential", ["person", "p1"]],
+        ["teamrelay.grantcompliance", ["p1"]],
+        ["teamrelay.revokecompliance", ["p1"]],
+        ["teamrelay.setretention", ["channel_kind", "dm", null]],
+        ["teamrelay.compliance.createhold", [{ caseId: "C-1", custodians: ["p1"] }]],
+        ["teamrelay.compliance.releasehold", ["h1"]],
         ["teamrelay.setrole", ["p1", "super_admin"]],
       ]);
     }).pipe(Effect.provide(layer));
@@ -273,4 +349,271 @@ describe("TeamRelay", () => {
       expect(after).not.toBe(before);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect("asks a Member's invite mode without filing a request", () => {
+    let detail = "that email is already used";
+    const seen: Seen[] = [];
+    const { layer } = layerFor(
+      { teamRelayEnabled: true, teamRelayUrl: RELAY },
+      fakeRelay(seen, (method) => {
+        if (method === "teamrelay.whoami")
+          return { status: 200, body: { result: { ...BOB, orgRole: "member" } } };
+        if (method === "teamrelay.mypermissions")
+          return {
+            status: 200,
+            body: { result: { confidentialMode: false, complianceOfficer: false } },
+          };
+        return { status: 403, body: { error: detail } };
+      }),
+    );
+    return Effect.gen(function* () {
+      const relay = yield* TeamRelay.TeamRelay;
+      expect((yield* relay.status).permissions?.invites).toBe("request");
+      expect(seen.find((s) => s.method === "teamrelay.requestinvite")?.params).toEqual([
+        BOB.email,
+        BOB.displayName,
+        "member",
+      ]);
+      detail = "you can add people directly";
+      expect((yield* relay.status).permissions?.invites).toBe("add");
+      detail = "inviting is not allowed for this role";
+      expect((yield* relay.status).permissions?.invites).toBe("none");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(
+    "binds the key at /auth/google, signed by that key, and passes refusals through",
+    () => {
+      const seen: Seen[] = [];
+      let reply = { status: 200, body: { personId: "p-bob", orgRole: "admin" } as unknown };
+      const { layer } = layerFor(
+        { teamRelayEnabled: true, teamRelayUrl: RELAY },
+        fakeRelay(seen, () => reply),
+      );
+      return Effect.gen(function* () {
+        const relay = yield* TeamRelay.TeamRelay;
+        yield* relay.admin({ _tag: "bindGoogle", idToken: "id-token" });
+        const pubkey = (yield* relay.rotateKey).pubkey;
+        reply = { status: 403, body: { error: "this Google account can't sign in to this org" } };
+        expect(
+          yield* Effect.flip(relay.admin({ _tag: "bindGoogle", idToken: "id-token-2" })),
+        ).toMatchObject({
+          reason: "refused",
+          status: 403,
+          detail: "this Google account can't sign in to this org",
+        });
+        const binds = seen.filter((s) => s.method === "auth/google");
+        expect(binds.map((s) => [s.url, s.params])).toEqual([
+          [GOOGLE, ["id-token"]],
+          [GOOGLE, ["id-token-2"]],
+        ]);
+        expect(binds[1]?.pubkey).toBe(pubkey);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect("reads org admin in one go, and refuses an answer it can't understand", () => {
+    let groups: unknown = [
+      { id: "g1", name: "Legal", createdAt: "2026-12-01T00:00:00Z", memberIds: ["p1"] },
+    ];
+    const org: Record<string, unknown> = {
+      "teamrelay.getorgsettings": {
+        membersCanCreateChannels: true,
+        membersCanInvite: false,
+        guestsEnabled: true,
+        confidentialModeEnabled: false,
+        threadShareCaps: {
+          super_admin: "full",
+          admin: "full",
+          member: "prompt",
+          multi_channel_guest: "view",
+          single_channel_guest: "view",
+        },
+      },
+      "teamrelay.listgrants": {
+        confidential: [
+          {
+            subjectType: "group",
+            subjectId: "g1",
+            grantedBy: "p-bob",
+            grantedAt: "2026-12-02T00:00:00Z",
+          },
+        ],
+        compliance: [],
+      },
+      "teamrelay.listinviterequests": [],
+      "teamrelay.listretention": [
+        { scope: "org", target: "", keepDays: null, setBy: "p-bob", setAt: "2026-12-03T00:00:00Z" },
+      ],
+    };
+    const { layer } = layerFor(
+      { teamRelayEnabled: true, teamRelayUrl: RELAY },
+      fakeRelay([], (method) =>
+        method === "teamrelay.listgroups"
+          ? { status: 200, body: { result: groups } }
+          : method in org
+            ? { status: 200, body: { result: org[method] } }
+            : { status: 400, body: { error: "?" } },
+      ),
+    );
+    return Effect.gen(function* () {
+      const relay = yield* TeamRelay.TeamRelay;
+      const read = yield* relay.org;
+      expect(read.groups.map((g) => g.name)).toEqual(["Legal"]);
+      expect(read.settings.threadShareCaps.member).toBe("prompt");
+      expect(read.grants.confidential[0]?.subjectId).toBe("g1");
+      expect(read.retention[0]?.keepDays).toBeNull();
+      groups = [{ id: "g1" }];
+      expect(yield* Effect.flip(relay.org)).toMatchObject({ reason: "failed" });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("keeps a compliance session until it ends, expires or the key changes", () => {
+    const seen: Seen[] = [];
+    // The test clock starts at the epoch.
+    let later = "1970-01-01T01:00:00.000Z";
+    const { layer } = layerFor(
+      { teamRelayEnabled: true, teamRelayUrl: RELAY },
+      fakeRelay(seen, (method) => {
+        switch (method) {
+          case "teamrelay.whoami":
+            return { status: 200, body: { result: BOB } };
+          case "teamrelay.mypermissions":
+            return {
+              status: 200,
+              body: { result: { confidentialMode: false, complianceOfficer: true } },
+            };
+          case "teamrelay.compliance.startsession":
+            return { status: 200, body: { result: { sessionId: "s1", expiresAt: later } } };
+          case "teamrelay.compliance.endsession":
+            return { status: 200, body: { result: { ended: 1 } } };
+          default:
+            return { status: 400, body: { error: "?" } };
+        }
+      }),
+    );
+    return Effect.gen(function* () {
+      const relay = yield* TeamRelay.TeamRelay;
+      expect((yield* relay.status).complianceSession).toBeNull();
+      yield* relay.admin({ _tag: "startComplianceSession", idToken: "step-up" });
+      expect((yield* relay.status).complianceSession).toEqual({ expiresAt: later });
+      yield* relay.admin({ _tag: "endComplianceSession" });
+      expect((yield* relay.status).complianceSession).toBeNull();
+      later = "1970-01-01T02:00:00.000Z";
+      yield* relay.admin({ _tag: "startComplianceSession", idToken: "step-up-2" });
+      yield* TestClock.adjust("90 minutes");
+      expect((yield* relay.status).complianceSession).toEqual({ expiresAt: later });
+      yield* TestClock.adjust("31 minutes");
+      expect((yield* relay.status).complianceSession).toBeNull();
+      yield* relay.admin({ _tag: "startComplianceSession", idToken: "step-up-3" });
+      expect((yield* relay.rotateKey).complianceSession).toBeNull();
+      expect(
+        seen
+          .filter((s) => s.method.startsWith("teamrelay.compliance"))
+          .map((s) => [s.method, s.params]),
+      ).toEqual([
+        ["teamrelay.compliance.startsession", ["step-up"]],
+        ["teamrelay.compliance.endsession", []],
+        ["teamrelay.compliance.startsession", ["step-up-2"]],
+        ["teamrelay.compliance.startsession", ["step-up-3"]],
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(
+    "returns holds, history, search results and exports, and passes an export refusal through",
+    () => {
+      const seen: Seen[] = [];
+      const hold = {
+        id: "h1",
+        version: 1,
+        caseId: "C-1",
+        name: "",
+        custodians: ["p1"],
+        channels: [],
+        query: null,
+        from: null,
+        to: null,
+        status: "active",
+        createdBy: "p-bob",
+        createdAt: "2026-12-04T00:00:00Z",
+      };
+      const found = {
+        event: {
+          id: "e1",
+          pubkey: "b".repeat(64),
+          created_at: 1,
+          kind: 9,
+          tags: [["h", "c1"]],
+          content: "hi",
+          sig: "s",
+        },
+        receivedAt: "2026-12-04T00:00:00Z",
+        hiddenAt: null,
+        supersededBy: null,
+        channel: { id: "c1", groupId: "c1", kind: "public" },
+      };
+      let exportsOn = true;
+      const { layer } = layerFor(
+        { teamRelayEnabled: true, teamRelayUrl: RELAY },
+        fakeRelay(seen, (method) => {
+          switch (method) {
+            case "teamrelay.compliance.listholds":
+              return { status: 200, body: { result: [hold] } };
+            case "teamrelay.compliance.holdhistory":
+              return {
+                status: 200,
+                body: { result: [hold, { ...hold, version: 2, status: "released" }] },
+              };
+            case "teamrelay.compliance.search":
+              return { status: 200, body: { result: [found] } };
+            case "teamrelay.compliance.export":
+              return exportsOn
+                ? {
+                    status: 200,
+                    body: {
+                      result: {
+                        manifestSha256: "f".repeat(64),
+                        events: 1,
+                        files: { "events.jsonl": "e30K" },
+                      },
+                    },
+                  }
+                : { status: 403, body: { error: "exports are off (EDISCOVERY_EXPORT)" } };
+            default:
+              return { status: 400, body: { error: "?" } };
+          }
+        }),
+      );
+      return Effect.gen(function* () {
+        const relay = yield* TeamRelay.TeamRelay;
+        expect((yield* relay.holds).map((h) => h.caseId)).toEqual(["C-1"]);
+        const history = yield* relay.compliance({ _tag: "holdHistory", holdId: "h1" });
+        expect(history._tag === "holdHistory" && history.versions.map((v) => v.status)).toEqual([
+          "active",
+          "released",
+        ]);
+        const filters = { custodians: ["p1"], kinds: [9], text: "hi" };
+        const search = yield* relay.compliance({ _tag: "search", filters });
+        expect(search._tag === "search" && search.events[0]?.event.content).toBe("hi");
+        const bundle = yield* relay.compliance({ _tag: "export", caseId: "C-1", filters });
+        expect(bundle._tag === "export" && bundle.export.manifestSha256).toBe("f".repeat(64));
+        exportsOn = false;
+        expect(
+          yield* Effect.flip(relay.compliance({ _tag: "export", caseId: "C-1", filters })),
+        ).toMatchObject({
+          reason: "refused",
+          status: 403,
+          detail: "exports are off (EDISCOVERY_EXPORT)",
+        });
+        expect(seen.map((s) => [s.method, s.params])).toEqual([
+          ["teamrelay.compliance.listholds", []],
+          ["teamrelay.compliance.holdhistory", ["h1"]],
+          ["teamrelay.compliance.search", [filters]],
+          ["teamrelay.compliance.export", ["C-1", filters]],
+          ["teamrelay.compliance.export", ["C-1", filters]],
+        ]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
 });

@@ -167,6 +167,11 @@ describe("searchSettings", () => {
       ).map((item) => item.to);
       expect(results.includes("/settings/team-relay")).toBe(enabled);
       expect(results.includes("/settings/labs")).toBe(true);
+      const legalHold = searchSettings(
+        "legal hold",
+        filterAvailableSettingsSearchItems({ ...availability, hasTeamRelayEnvironment: enabled }),
+      ).map((item) => item.id);
+      expect(legalHold.includes("team-relay-compliance")).toBe(enabled);
     }
   });
 

@@ -242,7 +242,11 @@ import {
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
   TeamRelayAdminAction,
+  TeamRelayComplianceAction,
+  TeamRelayComplianceResult,
   TeamRelayError,
+  TeamRelayHolds,
+  TeamRelayOrg,
   TeamRelayPeople,
   TeamRelayStatus,
 } from "./teamRelay.ts";
@@ -749,6 +753,9 @@ export const WS_METHODS = {
   teamRelayPeople: "teamRelay.people",
   teamRelayAdmin: "teamRelay.admin",
   teamRelayRotateKey: "teamRelay.rotateKey",
+  teamRelayOrg: "teamRelay.org",
+  teamRelayHolds: "teamRelay.holds",
+  teamRelayCompliance: "teamRelay.compliance",
 
   sourceControlLookupRepository: "sourceControl.lookupRepository",
   sourceControlCloneRepository: "sourceControl.cloneRepository",
@@ -1666,6 +1673,27 @@ const WsTeamRelayAdminRpc = Rpc.make(WS_METHODS.teamRelayAdmin, {
 const WsTeamRelayRotateKeyRpc = Rpc.make(WS_METHODS.teamRelayRotateKey, {
   payload: Schema.Struct({}),
   success: TeamRelayStatus,
+  error: TeamRelayRpcError,
+});
+
+/** Org settings, groups, grants, invite requests and retention, for relay Admins. */
+const WsTeamRelayOrgRpc = Rpc.make(WS_METHODS.teamRelayOrg, {
+  payload: Schema.Struct({}),
+  success: TeamRelayOrg,
+  error: TeamRelayRpcError,
+});
+
+/** Current legal holds; needs a compliance session. */
+const WsTeamRelayHoldsRpc = Rpc.make(WS_METHODS.teamRelayHolds, {
+  payload: Schema.Struct({}),
+  success: TeamRelayHolds,
+  error: TeamRelayRpcError,
+});
+
+/** Compliance calls that answer with data (hold history, search, export); the relay audits each. */
+const WsTeamRelayComplianceRpc = Rpc.make(WS_METHODS.teamRelayCompliance, {
+  payload: TeamRelayComplianceAction,
+  success: TeamRelayComplianceResult,
   error: TeamRelayRpcError,
 });
 
@@ -2663,6 +2691,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsTeamRelayPeopleRpc,
   WsTeamRelayAdminRpc,
   WsTeamRelayRotateKeyRpc,
+  WsTeamRelayOrgRpc,
+  WsTeamRelayHoldsRpc,
+  WsTeamRelayComplianceRpc,
   WsGuestShareCreateRpc,
   WsServerProbeRpc,
   WsServerGetConfigRpc,

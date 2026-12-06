@@ -25,22 +25,11 @@ import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsL
 import { useSearchableSetting } from "./settingsSearch";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
-
-const ROLES: ReadonlyArray<TeamRelayOrgRole> = [
-  "super_admin",
-  "admin",
-  "member",
-  "multi_channel_guest",
-  "single_channel_guest",
-];
-
-const ROLE_LABELS = {
-  super_admin: msg("Super Admin"),
-  admin: msg("Admin"),
-  member: msg("Member"),
-  multi_channel_guest: msg("Multi-Channel Guest"),
-  single_channel_guest: msg("Single-Channel Guest"),
-} as const satisfies Record<TeamRelayOrgRole, string>;
+import { isRelayAdmin } from "./teamRelay.logic";
+import { FailureNote, ROLE_LABELS, ROLES, useTeamRelayAdmin } from "./teamRelayCommon";
+import { TeamRelayComplianceSections, TeamRelayRetentionSection } from "./TeamRelayCompliance";
+import { GoogleSignInButton, googleSignInSupported } from "./TeamRelayGoogleSignIn";
+import { TeamRelayOrgAdminSections } from "./TeamRelayOrgAdmin";
 
 /**
  * Team Relay (Labs) for the selected environment: the relay URL, this server's key and who it
@@ -146,6 +135,7 @@ function ConnectionSection({ environmentId }: { readonly environmentId: Environm
             <p className="px-4 pb-3 text-destructive text-xs">{gt`Use a wss:// or ws:// address.`}</p>
           )}
         </SettingsRow>
+        <GoogleClientIdRow />
         {current === null && status.isPending ? (
           <div className="grid gap-3 px-4 py-3">
             <Skeleton className="h-4 w-40" />
@@ -161,14 +151,18 @@ function ConnectionSection({ environmentId }: { readonly environmentId: Environm
             }
           />
         ) : (
-          <StatusRows status={current} canEdit={canEdit} onRotate={rotateKey} failure={failure} />
+          <>
+            <StatusRows status={current} canEdit={canEdit} onRotate={rotateKey} failure={failure} />
+            {current.state === "unbound" ? (
+              <BindWithGoogleRow environmentId={environmentId} status={current} />
+            ) : null}
+          </>
         )}
       </SettingsSection>
-      {current?.state === "connected" &&
-      current.identity &&
-      isRelayAdmin(current.identity.orgRole) ? (
-        <PeopleSection
+      {current?.state === "connected" && current.identity ? (
+        <ConnectedSections
           environmentId={environmentId}
+          status={current}
           myRole={current.identity.orgRole}
           myPersonId={current.identity.personId}
         />
@@ -177,7 +171,189 @@ function ConnectionSection({ environmentId }: { readonly environmentId: Environm
   );
 }
 
-const isRelayAdmin = (role: TeamRelayOrgRole) => role === "super_admin" || role === "admin";
+function GoogleClientIdRow() {
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const [clientId, setClientId] = useState(settings.teamRelayGoogleClientId);
+  const trimmed = clientId.trim();
+  return (
+    <SettingsRow
+      serverScoped
+      settingKeys={["teamRelayGoogleClientId"]}
+      title={gt`Google client ID`}
+      description={gt`The OAuth web client your relay accepts. Leave empty to hide Google sign-in.`}
+      control={
+        <div className="flex items-center gap-2">
+          <Input
+            aria-label={gt`Google client ID`}
+            className="w-72"
+            placeholder="1234-abc.apps.googleusercontent.com"
+            value={clientId}
+            onChange={(event) => setClientId(event.currentTarget.value)}
+          />
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={trimmed === settings.teamRelayGoogleClientId}
+            onClick={() => updateSettings({ teamRelayGoogleClientId: trimmed })}
+          >
+            <T>Save</T>
+          </Button>
+        </div>
+      }
+    />
+  );
+}
+
+/** Binds this server's key to the person who signs in, with the key's bind nonce. */
+function BindWithGoogleRow({
+  environmentId,
+  status,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly status: TeamRelayStatus;
+}) {
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const admin = useTeamRelayAdmin(environmentId);
+  const clientId = settings.teamRelayGoogleClientId;
+  const nonce = status.googleNonces?.bind;
+  if (clientId === "" || !nonce) return null;
+  const bind = (idToken: string) => void admin.act({ _tag: "bindGoogle", idToken });
+  return (
+    <SettingsRow
+      title={gt`Sign in with Google`}
+      description={
+        googleSignInSupported()
+          ? gt`Binds this server's key to your relay account. Use your work Google account.`
+          : gt`Google sign-in works in a browser. Open this server in T3 Code on the web and sign in there; the key is the same.`
+      }
+      control={
+        googleSignInSupported() && !admin.busy ? (
+          <GoogleSignInButton clientId={clientId} nonce={nonce} onToken={bind} />
+        ) : null
+      }
+    >
+      <FailureNote failure={admin.failure} />
+    </SettingsRow>
+  );
+}
+
+/** Everything past the connection, per what the relay says this person may do. */
+function ConnectedSections({
+  environmentId,
+  status,
+  myRole,
+  myPersonId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly status: TeamRelayStatus;
+  readonly myRole: TeamRelayOrgRole;
+  readonly myPersonId: string;
+}) {
+  const settings = useScopedSettings();
+  const invites = status.permissions?.invites ?? "none";
+  const officer = status.permissions?.complianceOfficer === true;
+  if (!isRelayAdmin(myRole)) {
+    return (
+      <>
+        {myRole === "member" && invites !== "none" ? (
+          <InviteSection environmentId={environmentId} mode={invites} />
+        ) : null}
+        {officer ? (
+          <TeamRelayComplianceSections
+            environmentId={environmentId}
+            status={status}
+            googleClientId={settings.teamRelayGoogleClientId}
+            people={null}
+          />
+        ) : null}
+      </>
+    );
+  }
+  return (
+    <AdminSections
+      environmentId={environmentId}
+      status={status}
+      myRole={myRole}
+      myPersonId={myPersonId}
+      officer={officer}
+    />
+  );
+}
+
+function AdminSections({
+  environmentId,
+  status,
+  myRole,
+  myPersonId,
+  officer,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly status: TeamRelayStatus;
+  readonly myRole: TeamRelayOrgRole;
+  readonly myPersonId: string;
+  readonly officer: boolean;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const settings = useScopedSettings();
+  const people = useEnvironmentQuery(
+    teamRelayEnvironment.people({ environmentId, input: {} }),
+    messages,
+  );
+  const org = useEnvironmentQuery(teamRelayEnvironment.org({ environmentId, input: {} }), messages);
+  return (
+    <>
+      <PeopleSection
+        environmentId={environmentId}
+        people={people}
+        myRole={myRole}
+        myPersonId={myPersonId}
+      />
+      {org.data === null && org.isPending ? (
+        <div className="grid gap-3 px-4 py-3">
+          <Skeleton className="h-8 w-full" />
+        </div>
+      ) : org.data === null ? (
+        <SettingsSection id="team-relay-org-settings" title={gt`Org settings`}>
+          <SettingsRow
+            title={gt`Could not load org admin`}
+            description={org.error}
+            control={
+              <Button size="xs" variant="outline" onClick={org.refresh}>
+                <T>Retry</T>
+              </Button>
+            }
+          />
+        </SettingsSection>
+      ) : (
+        <TeamRelayOrgAdminSections
+          environmentId={environmentId}
+          org={org.data}
+          people={people.data}
+          myRole={myRole}
+        />
+      )}
+      {officer ? (
+        <TeamRelayComplianceSections
+          environmentId={environmentId}
+          status={status}
+          googleClientId={settings.teamRelayGoogleClientId}
+          people={people.data}
+        />
+      ) : null}
+      {org.data ? (
+        <TeamRelayRetentionSection
+          environmentId={environmentId}
+          retention={org.data.retention}
+          myRole={myRole}
+        />
+      ) : null}
+    </>
+  );
+}
 
 function StatusRows({
   status,
@@ -271,42 +447,26 @@ const assignableRoles = (myRole: TeamRelayOrgRole) =>
 
 function PeopleSection({
   environmentId,
+  people,
   myRole,
   myPersonId,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly people: {
+    readonly data: ReadonlyArray<TeamRelayPerson> | null;
+    readonly isPending: boolean;
+    readonly error: string | null;
+  };
   readonly myRole: TeamRelayOrgRole;
   readonly myPersonId: string;
 }) {
   const gt = useGT();
-  const messages = useMessages();
-  const people = useEnvironmentQuery(
-    teamRelayEnvironment.people({ environmentId, input: {} }),
-    messages,
-  );
-  const canEdit = useAtomValue(teamRelayEnvironment.admin.permissionAtom(environmentId));
-  const admin = useAtomCommand(teamRelayEnvironment.admin, { label: "Team Relay admin action" });
-  const [failure, setFailure] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const act = async (action: TeamRelayAdminAction) => {
-    setBusy(true);
-    setFailure(null);
-    const result = await admin({ environmentId, input: action });
-    setBusy(false);
-    if (result._tag === "Success") return true;
-    setFailure(teamRelayFailure(squashAtomCommandFailure(result)) ?? gt`The request failed.`);
-    return false;
-  };
+  const { act, failure, disabled } = useTeamRelayAdmin(environmentId);
 
   return (
     <SettingsSection id="team-relay-people" title={gt`People`}>
-      <AddPersonRow myRole={myRole} disabled={!canEdit || busy} onAdd={act} />
-      {failure ? (
-        <p className="px-4 py-2 text-destructive text-xs" role="alert">
-          {failure}
-        </p>
-      ) : null}
+      <AddPersonRow myRole={myRole} mode="add" disabled={disabled} onAdd={act} />
+      <FailureNote failure={failure} />
       {people.data === null && people.isPending ? (
         <div className="grid gap-3 px-4 py-3">
           <Skeleton className="h-8 w-full" />
@@ -320,7 +480,7 @@ function PeopleSection({
             person={person}
             myRole={myRole}
             isMe={person.id === myPersonId}
-            disabled={!canEdit || busy}
+            disabled={disabled}
             onAct={act}
           />
         ))
@@ -411,12 +571,44 @@ function PersonRow({
   );
 }
 
+/** A Member's way to invite: directly, or as a request an Admin decides. */
+function InviteSection({
+  environmentId,
+  mode,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly mode: "add" | "request";
+}) {
+  const gt = useGT();
+  const { act, failure, disabled } = useTeamRelayAdmin(environmentId);
+  const [requested, setRequested] = useState(false);
+  const onAdd = async (action: TeamRelayAdminAction) => {
+    setRequested(false);
+    const ok = await act(action);
+    if (ok && action._tag === "requestInvite") setRequested(true);
+    return ok;
+  };
+  return (
+    <SettingsSection id="team-relay-invite" title={gt`Invite someone`}>
+      <AddPersonRow myRole="member" mode={mode} disabled={disabled} onAdd={onAdd} />
+      <FailureNote failure={failure} />
+      {requested ? (
+        <p className="px-4 py-2 text-muted-foreground text-xs" role="status">
+          <T>Request sent. An Admin will approve or decline it.</T>
+        </p>
+      ) : null}
+    </SettingsSection>
+  );
+}
+
 function AddPersonRow({
   myRole,
+  mode,
   disabled,
   onAdd,
 }: {
   readonly myRole: TeamRelayOrgRole;
+  readonly mode: "add" | "request";
   readonly disabled: boolean;
   readonly onAdd: (action: TeamRelayAdminAction) => Promise<boolean>;
 }) {
@@ -430,7 +622,7 @@ function AddPersonRow({
     if (!ready) return;
     if (
       await onAdd({
-        _tag: "addPerson",
+        _tag: mode === "add" ? "addPerson" : "requestInvite",
         email: email.trim(),
         displayName: name.trim(),
         orgRole: role,
@@ -442,8 +634,12 @@ function AddPersonRow({
   };
   return (
     <SettingsRow
-      title={gt`Add a person`}
-      description={gt`They sign in with Google, or an Admin adds their key.`}
+      title={mode === "add" ? gt`Add a person` : gt`Request an invite`}
+      description={
+        mode === "add"
+          ? gt`They sign in with Google, or an Admin adds their key.`
+          : gt`Your org's invites are by request. An Admin approves it before they can sign in.`
+      }
       control={
         <div className="flex flex-wrap items-center gap-2">
           <Input
@@ -476,7 +672,7 @@ function AddPersonRow({
             </SelectPopup>
           </Select>
           <Button size="xs" disabled={disabled || !ready} onClick={() => void submit()}>
-            <T>Add</T>
+            {mode === "add" ? <T>Add</T> : <T>Request invite</T>}
           </Button>
         </div>
       }

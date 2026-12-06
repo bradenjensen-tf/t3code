@@ -1560,6 +1560,8 @@ export const ServerSettings = Schema.Struct({
   teamRelayEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** The Team Relay's wss:// URL; empty when not set. */
   teamRelayUrl: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** The Google OAuth web client id the relay accepts; empty hides Google sign-in. */
+  teamRelayGoogleClientId: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
   workflowSkippedRunsKept: WorkflowSkippedRunsKept.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT)),
@@ -2010,6 +2012,7 @@ export const ServerSettingsPatch = Schema.Struct({
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   teamRelayEnabled: Schema.optionalKey(Schema.Boolean),
   teamRelayUrl: Schema.optionalKey(Schema.String),
+  teamRelayGoogleClientId: Schema.optionalKey(Schema.String),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundActivity: Schema.optionalKey(
